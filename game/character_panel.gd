@@ -6,104 +6,76 @@ const Simulation = preload("res://world_simulation.gd")
 const Cultivation = preload("res://cultivation_state.gd")
 const FloatingPanel = preload("res://floating_panel.gd")
 const WindowLayout = preload("res://window_layout.gd")
-const INK := Color("eef1e6")
-const MUTED := Color("b9c9c4")
+const Scroll = preload("res://wanderer_scroll.gd")
+const ScrollStyle = preload("res://wanderer_scroll_style.gd")
 
 var simulation: Simulation
 var layout_preferences: WindowLayout
-var windows: Array[FloatingPanel] = []
-var stats := Label.new()
-var practice := Label.new()
-var manuals := OptionButton.new()
-var progress := ProgressBar.new()
-var meditation := Button.new()
-var notices: Array[Label] = []
-var empty_bag := Label.new()
-var scroll_buttons: Array[Button] = []
-var pill_buttons: Array[Button] = []
+var journal: FloatingPanel
+var supplies: FloatingPanel
+var scroll := Scroll.new()
 var offer_manuals: Array[Button] = []
 var offer_pill := Button.new()
 var treatment := Button.new()
-var vendor: VBoxContainer
-var available_mask := -1
+var vendor_notice := Label.new()
 
 func _ready() -> void:
 	name = "CultivationPanel"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var attributes := add_window(&"attributes", "Характеристики", 396, Vector2(-396, -268))
-	for label: Label in [stats, practice, empty_bag]:
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.add_theme_color_override("font_color", INK)
-	attributes.add_child(stats)
-	manuals.focus_mode = Control.FOCUS_NONE
-	manuals.item_selected.connect(select_manual)
-	attributes.add_child(manuals)
-	attributes.add_child(practice)
-	progress.show_percentage = false
-	progress.custom_minimum_size.y = 7
-	attributes.add_child(progress)
-	configure_button(meditation, "Медитация · M", toggle_meditation, attributes)
-	add_notice(attributes)
-	var bag := add_window(&"backpack", "Рюкзак", 284, Vector2(-704, -230))
-	empty_bag.text = "Рюкзак пуст."
-	bag.add_child(empty_bag)
-	for index in range(1, Cultivation.MANUALS.size()):
-		var button := Button.new()
-		configure_button(button, "", study.bind(index), bag)
-		scroll_buttons.append(button)
-	for index in Cultivation.PILLS.size():
-		var button := Button.new()
-		configure_button(button, "", use_pill, bag)
-		pill_buttons.append(button)
-	add_notice(bag)
-	vendor = add_window(&"supplies", "Лавка Ло Вэнь", 352, Vector2(-352, -228))
-	for index in range(1, Cultivation.MANUALS.size()):
-		var button := Button.new()
-		configure_button(button, "Взять мануал «%s»" % Cultivation.MANUALS[index].name, take_manual.bind(index), vendor)
-		offer_manuals.append(button)
-	configure_button(offer_pill, "", take_pill, vendor)
-	configure_button(treatment, "Попросить вылечить травму", heal, vendor)
-	add_notice(vendor)
+	journal = add_window(&"wanderer_scroll", "Свиток странника", Scroll.WIDTH, Vector2.ZERO)
+	journal.center_in_workspace = true
+	journal.mouse_force_pass_scroll_events = false
+	journal.theme = ScrollStyle.make_theme()
+	var cover := ScrollStyle.box(ScrollStyle.PAPER, Color("795c3e"), 10)
+	cover.set_border_width_all(3)
+	cover.shadow_color = Color("22180eb3")
+	cover.shadow_size = 12
+	journal.add_theme_stylebox_override("panel", cover)
+	journal.title_label.add_theme_color_override("font_color", ScrollStyle.INK)
+	journal.title_label.add_theme_font_size_override("font_size", 22)
+	scroll.simulation = simulation
+	journal.body.add_child(scroll)
+	journal.title_label.add_theme_font_override("font", scroll.serif)
+	scroll.page_changed.connect(windows_changed.emit)
 
-func add_window(id: StringName, title: String, width: float, offset: Vector2) -> VBoxContainer:
+	supplies = add_window(&"supplies", "Лавка Ло Вэнь", 352, Vector2(-352, -228))
+	for index in range(1, Cultivation.MANUALS.size()):
+		var button := Button.new()
+		configure_offer(button, "Взять мануал «%s»" % Cultivation.MANUALS[index].name, take_manual.bind(index))
+		offer_manuals.append(button)
+	configure_offer(offer_pill, "", take_pill)
+	configure_offer(treatment, "Попросить вылечить травму", heal)
+	vendor_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vendor_notice.add_theme_color_override("font_color", Color("b9c9c4"))
+	supplies.body.add_child(vendor_notice)
+
+func add_window(id: StringName, title: String, width: float, offset: Vector2) -> FloatingPanel:
 	var window := FloatingPanel.new(id, title, width, offset, layout_preferences)
 	window.name = id
 	add_child(window)
-	windows.append(window)
 	window.visibility_changed.connect(windows_changed.emit)
-	return window.body
+	return window
 
-func add_notice(page: VBoxContainer) -> void:
-	var notice := Label.new()
-	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	notice.add_theme_color_override("font_color", MUTED)
-	notice.hide()
-	page.add_child(notice)
-	notices.append(notice)
-
-func configure_button(button: Button, caption: String, action: Callable, parent: Control) -> void:
+func configure_offer(button: Button, caption: String, action: Callable) -> void:
 	button.text = caption
 	button.focus_mode = Control.FOCUS_NONE
 	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	button.pressed.connect(action)
-	parent.add_child(button)
+	supplies.body.add_child(button)
 
-func open(index: int) -> void:
-	windows[index].open()
-	refresh()
+func open_page(page: int) -> void:
+	scroll.show_page(page)
+	journal.open()
 
-func is_open(index: int) -> bool:
-	return windows[index].visible
+func is_page_open(page: int) -> bool:
+	return journal.visible and scroll.current_page == page
 
 func any_open() -> bool:
-	for window in windows:
-		if window.visible:
-			return true
-	return false
+	return journal.visible or supplies.visible
 
 func close_all() -> void:
-	for window in windows:
-		window.hide()
+	journal.hide()
+	supplies.hide()
 
 func close_top() -> void:
 	for index in range(get_child_count() - 1, -1, -1):
@@ -113,8 +85,9 @@ func close_top() -> void:
 			return
 
 func fit(bounds: Rect2) -> void:
-	for window in windows:
-		window.set_workspace(bounds)
+	scroll.fit(bounds)
+	journal.set_workspace(bounds)
+	supplies.set_workspace(bounds)
 
 func _input(event: InputEvent) -> void:
 	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
@@ -126,62 +99,13 @@ func _input(event: InputEvent) -> void:
 			return
 
 func refresh() -> void:
-	if not any_open() or simulation == null:
+	if simulation == null:
+		return
+	if journal.visible:
+		scroll.refresh()
+	if not supplies.visible:
 		return
 	var hero := simulation.hero
-	stats.text = "%s\nХП %.0f / %.0f     Ци %.0f / %.0f\nАтака %.0f     Поглощение %.0f     Талант %.2f" % [
-		hero.title(), hero.hp, hero.max_hp(), hero.qi, hero.max_qi(), hero.attack(), hero.absorption(), hero.talent,
-	]
-	var mask := 0
-	for index in hero.manual_levels.size():
-		if hero.manual_levels[index] > 0:
-			mask |= 1 << index
-	if mask != available_mask:
-		available_mask = mask
-		manuals.clear()
-		for index in hero.manual_levels.size():
-			if hero.manual_levels[index] > 0:
-				manuals.add_item(Cultivation.MANUALS[index].name, index)
-	manuals.select(manuals.get_item_index(hero.active_manual))
-	var mastery: int = hero.manual_levels[hero.active_manual]
-	var knowledge: float = hero.manual_progress[hero.active_manual]
-	var threshold: float = hero.knowledge_target()
-	if hero.level() == 10 and hero.realm() < 2 and mastery >= hero.rank:
-		practice.text = "Мануал · уровень %d     Прорыв %.0f / 100" % [mastery, hero.breakthrough]
-		if hero.can_break_through():
-			practice.text += "\nПилюля в рюкзаке · шанс %.0f%%" % (hero.chance() * 100.0)
-		elif hero.ready_for_pill():
-			practice.text += "\nЗа пилюлей можно обратиться к Ло Вэнь."
-		progress.value = hero.breakthrough
-	elif mastery >= Cultivation.MANUALS[hero.active_manual].ceiling:
-		practice.text = "Мануал · уровень %d · предел" % mastery
-		if hero.rank < 30:
-			practice.text += "\nДля дальнейшего роста выбери мануал следующей стадии."
-		progress.value = 100.0
-	else:
-		practice.text = "Мануал · уровень %d     Познание %.1f / %.0f" % [mastery, knowledge, threshold]
-		progress.value = knowledge / threshold * 100.0
-	meditation.text = "Остановить медитацию · M" if simulation.hero_meditating else "Медитация · M"
-	for notice in notices:
-		notice.text = simulation.hero_notice
-		notice.visible = not notice.text.is_empty()
-
-	var has_items := false
-	for index in scroll_buttons.size():
-		var quantity: int = simulation.scrolls[index + 1]
-		var button := scroll_buttons[index]
-		button.visible = quantity > 0
-		button.text = "Мануал «%s» ×%d · изучить" % [Cultivation.MANUALS[index + 1].name, quantity]
-		has_items = has_items or button.visible
-	for index in pill_buttons.size():
-		var quantity: int = hero.pills[index]
-		var button := pill_buttons[index]
-		button.visible = quantity > 0
-		button.disabled = not (hero.realm() == index and hero.can_break_through())
-		button.text = "%s ×%d · применить" % [Cultivation.PILLS[index], quantity]
-		has_items = has_items or button.visible
-	empty_bag.visible = not has_items
-
 	for index in offer_manuals.size():
 		offer_manuals[index].disabled = simulation.scrolls[index + 1] > 0 or hero.manual_levels[index + 1] > 0
 	offer_pill.visible = hero.realm() < Cultivation.PILLS.size()
@@ -189,22 +113,8 @@ func refresh() -> void:
 		offer_pill.text = "Взять «%s»" % Cultivation.PILLS[hero.realm()]
 		offer_pill.disabled = not hero.ready_for_pill() or hero.pills[hero.realm()] > 0
 	treatment.visible = hero.injured
-
-func select_manual(index: int) -> void:
-	simulation.hero.select_manual(manuals.get_item_id(index))
-	refresh()
-
-func toggle_meditation() -> void:
-	simulation.toggle_hero_meditation()
-	refresh()
-
-func study(index: int) -> void:
-	simulation.study_scroll(index)
-	refresh()
-
-func use_pill() -> void:
-	simulation.break_through()
-	refresh()
+	vendor_notice.text = simulation.hero_notice
+	vendor_notice.visible = not vendor_notice.text.is_empty()
 
 func take_manual(index: int) -> void:
 	simulation.give_manual(index)

@@ -3,6 +3,7 @@ extends PanelContainer
 const WindowLayout = preload("res://window_layout.gd")
 
 var header := HBoxContainer.new()
+var title_label := Label.new()
 var body := VBoxContainer.new()
 var layout: WindowLayout
 var id: StringName
@@ -13,6 +14,7 @@ var workspace := Rect2()
 var dragging := false
 var drag_origin := Vector2.ZERO
 var position_at_press := Vector2.ZERO
+var center_in_workspace := false
 
 func _init(key: StringName, title: String, preferred_width: float, offset: Vector2, preferences: WindowLayout) -> void:
 	id = key
@@ -37,12 +39,11 @@ func _ready() -> void:
 	header.mouse_default_cursor_shape = Control.CURSOR_MOVE
 	header.gui_input.connect(drag_header)
 	content.add_child(header)
-	var title := Label.new()
-	title.text = caption
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_color_override("font_color", Color("e4cda2"))
-	header.add_child(title)
+	title_label.text = caption
+	title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_label.add_theme_color_override("font_color", Color("e4cda2"))
+	header.add_child(title_label)
 	var close := Button.new()
 	close.text = "×"
 	close.tooltip_text = "Закрыть"
@@ -73,7 +74,8 @@ func fit_to_workspace() -> void:
 	if not visible or not workspace.has_area():
 		return
 	size = Vector2(minf(width, workspace.size.x), get_combined_minimum_size().y)
-	var preferred := position if dragging else layout.position_for(id, workspace.end + default_offset)
+	var default_position := workspace.get_center() - size * 0.5 if center_in_workspace else workspace.end + default_offset
+	var preferred := position if dragging else layout.position_for(id, default_position)
 	position = clamped_position(preferred)
 
 func clamped_position(point: Vector2) -> Vector2:

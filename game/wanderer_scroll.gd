@@ -1,0 +1,589 @@
+extends HBoxContainer
+
+signal page_changed
+signal cast_started
+
+const Cultivation = preload("res://cultivation_state.gd")
+const Simulation = preload("res://world_simulation.gd")
+const Style = preload("res://wanderer_scroll_style.gd")
+const RasterArt = preload("res://raster_art.gd")
+const WIDTH := 846.0
+const BAG_SLOTS := 12
+
+enum Page { ATTRIBUTES, BACKPACK, TECHNIQUES, ABILITIES }
+
+const PAGE_TITLES := ["Характеристики", "Рюкзак", "Техники", "Умения"]
+const PAGE_MARKS := ["◇", "▣", "▤", "✧"]
+
+var simulation: Simulation
+var current_page := Page.ATTRIBUTES
+var page_buttons: Array[Button] = []
+var pages: Array[VBoxContainer] = []
+var columns: Array[GridContainer] = []
+var paper_scroll := ScrollContainer.new()
+var page_title := Label.new()
+var notice := Label.new()
+var serif := SystemFont.new()
+
+var portrait := TextureRect.new()
+var rank_title := Label.new()
+var rank_steps := ProgressBar.new()
+var stat_values: Array[Label] = []
+var health_text := Label.new()
+var health_bar := ProgressBar.new()
+var qi_text := Label.new()
+var qi_bar := ProgressBar.new()
+var active_text := Label.new()
+var practice_text := Label.new()
+var practice_bar := ProgressBar.new()
+var meditation := Button.new()
+
+var bag_items: Array[Dictionary] = []
+var occupied_slots: Array[int] = []
+var bag_slots: Array[Button] = []
+var slot_counts: Array[Label] = []
+var selected_item := -1
+var bag_count := Label.new()
+var bag_icon := TextureRect.new()
+var bag_title := Label.new()
+var bag_detail := Label.new()
+var bag_action := Button.new()
+
+var selected_technique := 0
+var technique_buttons: Array[Button] = []
+var technique_title := Label.new()
+var technique_detail := Label.new()
+var technique_progress := ProgressBar.new()
+var technique_abilities := Label.new()
+var activate_technique := Button.new()
+
+var selected_ability := 0
+var ability_buttons: Array[Button] = []
+var ability_icons: Array[Texture2D] = []
+var locked_icon: Texture2D
+var ability_count := Label.new()
+var ability_title := Label.new()
+var ability_detail := Label.new()
+var mastery_bar := ProgressBar.new()
+var ability_cast := Button.new()
+var ability_meditate := Button.new()
+var ability_status := Label.new()
+var ability_source := Button.new()
+
+func _ready() -> void:
+	theme = Style.make_theme()
+	serif.font_names = PackedStringArray(["Georgia", "Times New Roman", "DejaVu Serif"])
+	add_theme_constant_override("separation", 10)
+	var sidebar := make_panel(self, Style.BINDING, 8)
+	var binding := sidebar.get_parent() as PanelContainer
+	binding.custom_minimum_size.x = 166
+	binding.size_flags_horizontal = Control.SIZE_FILL
+	for index in PAGE_TITLES.size():
+		var tab := make_choice("%s  %s" % [PAGE_MARKS[index], PAGE_TITLES[index]], sidebar, show_page.bind(index))
+		tab.custom_minimum_size.y = 37
+		page_buttons.append(tab)
+	var sidebar_space := Control.new()
+	sidebar_space.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sidebar.add_child(sidebar_space)
+	var trees := RasterArt.horizontal_frames("res://art/coastal-trees.png", 2)
+	if not trees.is_empty():
+		var illustration := TextureRect.new()
+		illustration.texture = trees[1]
+		illustration.custom_minimum_size.y = 63
+		illustration.modulate.a = 0.46
+		illustration.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		illustration.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		sidebar.add_child(illustration)
+	var place := Label.new()
+	label_in(sidebar, place, "Порт Белой Цапли", 13, true)
+	place.add_theme_color_override("font_color", Style.MUTED)
+
+	var sheet := make_panel(self, Style.PAPER, 13)
+	sheet.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var heading := HBoxContainer.new()
+	sheet.add_child(heading)
+	label_in(heading, page_title, "", 28, true)
+	page_title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	page_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var stamp := PanelContainer.new()
+	stamp.custom_minimum_size.x = 32
+	stamp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	stamp.add_theme_stylebox_override("panel", Style.box(Style.PAPER, Color("9d543f"), 3))
+	heading.add_child(stamp)
+	var seal := Label.new()
+	label_in(stamp, seal, "印", 19, true)
+	seal.autowrap_mode = TextServer.AUTOWRAP_OFF
+	seal.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	seal.add_theme_color_override("font_color", Color("9d543f"))
+	sheet.add_child(HSeparator.new())
+	paper_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	paper_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	paper_scroll.follow_focus = true
+	sheet.add_child(paper_scroll)
+	var content := VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	paper_scroll.add_child(content)
+	for index in PAGE_TITLES.size():
+		var page := VBoxContainer.new()
+		page.add_theme_constant_override("separation", 10)
+		content.add_child(page)
+		pages.append(page)
+	label_in(sheet, notice, "", 12)
+	notice.add_theme_color_override("font_color", Style.MUTED)
+	build_attributes(pages[Page.ATTRIBUTES])
+	build_backpack(pages[Page.BACKPACK])
+	build_techniques(pages[Page.TECHNIQUES])
+	build_abilities(pages[Page.ABILITIES])
+	show_page(Page.ATTRIBUTES)
+
+func fit(workspace: Rect2) -> void:
+	custom_minimum_size.y = clampf(workspace.size.y - 78.0, 175.0, 420.0)
+	for grid in columns:
+		grid.columns = 1 if workspace.size.x < 670.0 else 2
+
+func show_page(index: int) -> void:
+	var changed := current_page != index
+	current_page = index as Page
+	page_title.text = PAGE_TITLES[index]
+	for page in pages.size():
+		pages[page].visible = page == index
+		page_buttons[page].set_pressed_no_signal(page == index)
+	if changed:
+		paper_scroll.scroll_vertical = 0
+	refresh()
+	page_changed.emit()
+
+func refresh() -> void:
+	if simulation == null:
+		return
+	var hero := simulation.hero
+	notice.text = simulation.hero_notice
+	notice.visible = not notice.text.is_empty()
+	match current_page:
+		Page.ATTRIBUTES: refresh_attributes(hero)
+		Page.BACKPACK: refresh_backpack(hero)
+		Page.TECHNIQUES: refresh_techniques(hero)
+		Page.ABILITIES: refresh_abilities(hero)
+
+func build_attributes(page: VBoxContainer) -> void:
+	var identity := HBoxContainer.new()
+	identity.add_theme_constant_override("separation", 12)
+	page.add_child(identity)
+	portrait.custom_minimum_size = Vector2(60, 94)
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	identity.add_child(portrait)
+	var rank := VBoxContainer.new()
+	rank.alignment = BoxContainer.ALIGNMENT_CENTER
+	rank.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	identity.add_child(rank)
+	label_in(rank, Label.new(), "ЛИЧНЫЙ РАНГ", 11)
+	label_in(rank, rank_title, "", 24, true)
+	meter(rank, rank_steps, Color("9d683f"), 10.0)
+	rank_steps.custom_minimum_size.x = 105.0
+	rank_steps.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	page.add_child(HSeparator.new())
+	var grid := split(page)
+	var details := make_panel(grid, Style.INSET)
+	var attributes := GridContainer.new()
+	attributes.columns = 2
+	attributes.add_theme_constant_override("h_separation", 20)
+	attributes.add_theme_constant_override("v_separation", 5)
+	details.add_child(attributes)
+	for caption in ["Атака", "Поглощение", "Талант", "Познание"]:
+		var stat_name := Label.new()
+		stat_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label_in(attributes, stat_name, caption)
+		var value := Label.new()
+		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		label_in(attributes, value)
+		value.autowrap_mode = TextServer.AUTOWRAP_OFF
+		stat_values.append(value)
+	details.add_child(HSeparator.new())
+	label_in(details, active_text, "", 13)
+	var resources := make_panel(grid, Style.PAPER)
+	label_in(resources, health_text)
+	meter(resources, health_bar, Color("a34a3c"))
+	label_in(resources, qi_text)
+	meter(resources, qi_bar, Style.JADE)
+	label_in(resources, practice_text, "", 13)
+	meter(resources, practice_bar, Color("9d683f"))
+	meditation.pressed.connect(toggle_meditation)
+	resources.add_child(meditation)
+
+func refresh_attributes(hero: Cultivation) -> void:
+	rank_title.text = hero.title()
+	rank_steps.value = hero.level()
+	stat_values[0].text = "%.0f" % hero.attack()
+	stat_values[1].text = "%.0f" % simulation.abilities.effective_absorption(hero)
+	stat_values[2].text = "%.2f" % hero.talent
+	stat_values[3].text = "+%d%%" % hero.knowledge_bonus_percent()
+	active_text.text = "Активная техника\n" + Cultivation.MANUALS[hero.active_manual].name
+	health_text.text = "Здоровье  %.0f / %.0f" % [hero.hp, hero.max_hp()]
+	health_bar.max_value = hero.max_hp()
+	health_bar.value = hero.hp
+	qi_text.text = "Запас ци  %.0f / %.0f" % [hero.qi, hero.max_qi()]
+	qi_bar.max_value = hero.max_qi()
+	qi_bar.value = hero.qi
+	show_practice(hero, hero.active_manual, practice_text, practice_bar)
+	meditation.text = "Остановить · M" if simulation.hero_meditating else "Медитация · M"
+	if simulation.hero_meditating and simulation.meditation_ability >= 0:
+		practice_text.text += "\n" + simulation.meditation_label()
+
+func build_backpack(page: VBoxContainer) -> void:
+	var grid := split(page)
+	var inventory := make_panel(grid, Style.PAPER)
+	label_in(inventory, bag_count, "", 12)
+	var slots := GridContainer.new()
+	slots.columns = 4
+	slots.add_theme_constant_override("h_separation", 5)
+	slots.add_theme_constant_override("v_separation", 5)
+	inventory.add_child(slots)
+	for slot in BAG_SLOTS:
+		var button := make_choice("", slots, select_item.bind(slot))
+		button.name = "Slot%d" % slot
+		button.custom_minimum_size = Vector2(36, 45)
+		button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		bag_slots.append(button)
+		var count := Label.new()
+		count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		count.add_theme_font_size_override("font_size", 11)
+		button.add_child(count)
+		count.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		count.offset_left = -37.0
+		count.offset_right = -4.0
+		count.offset_top = -19.0
+		count.offset_bottom = -2.0
+		slot_counts.append(count)
+	var details := make_panel(grid, Style.INSET)
+	bag_icon.custom_minimum_size = Vector2(48, 47)
+	bag_icon.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	bag_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bag_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	bag_icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	details.add_child(bag_icon)
+	label_in(details, bag_title, "", 21, true)
+	label_in(details, bag_detail)
+	bag_action.pressed.connect(use_selected_item)
+	details.add_child(bag_action)
+	for index in range(1, Cultivation.MANUALS.size()):
+		bag_items.append({
+			"kind": "manual", "index": index,
+			"name": "Мануал «%s»" % Cultivation.MANUALS[index].name,
+			"icon": Style.item_icon(true, Style.TINTS[index]),
+		})
+	for index in Cultivation.PILLS.size():
+		bag_items.append({
+			"kind": "pill", "index": index,
+			"name": Cultivation.PILLS[index], "icon": Style.item_icon(false, Style.TINTS[index]),
+		})
+
+func refresh_backpack(hero: Cultivation) -> void:
+	occupied_slots.clear()
+	for item_id in bag_items.size():
+		var item := bag_items[item_id]
+		if quantity(item, hero) > 0:
+			occupied_slots.append(item_id)
+	if not occupied_slots.has(selected_item):
+		selected_item = -1 if occupied_slots.is_empty() else occupied_slots[0]
+	bag_count.text = "ПРЕДМЕТЫ   ·   Ячеек занято: %d" % occupied_slots.size()
+	for slot in bag_slots.size():
+		var button := bag_slots[slot]
+		var occupied := slot < occupied_slots.size()
+		button.disabled = not occupied
+		button.set_pressed_no_signal(occupied and occupied_slots[slot] == selected_item)
+		if not occupied:
+			button.icon = null
+			button.text = "·"
+			button.tooltip_text = ""
+			slot_counts[slot].hide()
+			continue
+		var item := bag_items[occupied_slots[slot]]
+		var count := quantity(item, hero)
+		button.icon = item.icon
+		button.text = ""
+		slot_counts[slot].text = "×%d" % count
+		slot_counts[slot].visible = count > 1
+		button.tooltip_text = "%s ×%d" % [item.name, count]
+	bag_icon.visible = selected_item >= 0
+	bag_action.visible = selected_item >= 0
+	if selected_item < 0:
+		bag_title.text = "Рюкзак пуст"
+		bag_detail.text = ""
+		return
+	var item := bag_items[selected_item]
+	var index: int = item.index
+	bag_icon.texture = item.icon
+	bag_title.text = "%s ×%d" % [item.name, quantity(item, hero)]
+	if item.kind == "manual":
+		bag_detail.text = "Открывает технику «%s»." % Cultivation.MANUALS[index].name
+		bag_action.text = "Изучить мануал"
+		bag_action.disabled = false
+	else:
+		bag_detail.text = "Для перехода на стадию «%s».\nТребуется %s, уровень 10 и готовность 100 из 100." % [
+			Cultivation.STAGES[index + 1], Cultivation.STAGES[index],
+		]
+		bag_action.text = "Применить"
+		bag_action.disabled = hero.realm() != index or not hero.can_break_through()
+		if not bag_action.disabled:
+			bag_detail.text += "\nШанс прорыва %.0f%%." % (hero.chance() * 100.0)
+
+func quantity(item: Dictionary, hero: Cultivation) -> int:
+	return simulation.scrolls[item.index] if item.kind == "manual" else hero.pills[item.index]
+
+func select_item(slot: int) -> void:
+	if slot < occupied_slots.size():
+		selected_item = occupied_slots[slot]
+		refresh()
+
+func use_selected_item() -> void:
+	if selected_item < 0 or bag_action.disabled:
+		return
+	var item := bag_items[selected_item]
+	if item.kind == "manual":
+		if simulation.study_scroll(item.index):
+			select_technique(item.index)
+			return
+	elif simulation.hero.realm() == item.index:
+		simulation.break_through()
+	refresh()
+
+func build_techniques(page: VBoxContainer) -> void:
+	var grid := split(page)
+	var learned := make_panel(grid, Style.PAPER)
+	for index in Cultivation.MANUALS.size():
+		var button := make_choice("", learned, select_technique.bind(index))
+		button.icon = Style.item_icon(true, Style.TINTS[index])
+		technique_buttons.append(button)
+	var detail := make_panel(grid, Style.INSET)
+	label_in(detail, technique_title, "", 21, true)
+	label_in(detail, technique_detail)
+	meter(detail, technique_progress, Color("9d683f"))
+	detail.add_child(HSeparator.new())
+	label_in(detail, technique_abilities, "", 13)
+	activate_technique.text = "Сделать активной"
+	activate_technique.pressed.connect(apply_selected_technique)
+	detail.add_child(activate_technique)
+
+func refresh_techniques(hero: Cultivation) -> void:
+	if hero.manual_levels[selected_technique] == 0:
+		selected_technique = hero.active_manual
+	for index in technique_buttons.size():
+		var button := technique_buttons[index]
+		var manual: Dictionary = Cultivation.MANUALS[index]
+		button.visible = hero.manual_levels[index] > 0
+		var active := " · Активна" if hero.active_manual == index else ""
+		button.text = "%s\nОсвоение %d / %d%s" % [manual.name, hero.manual_levels[index], manual.ceiling, active]
+		button.tooltip_text = button.text
+		button.set_pressed_no_signal(index == selected_technique)
+	var manual: Dictionary = Cultivation.MANUALS[selected_technique]
+	@warning_ignore("integer_division")
+	var realm: int = manual.ceiling / 10 - 1
+	technique_title.text = manual.name
+	show_practice(hero, selected_technique, technique_detail, technique_progress)
+	technique_detail.text = "Предел · %s\n%s" % [Cultivation.STAGES[realm], technique_detail.text]
+	var rows: PackedStringArray = []
+	for index in manual.abilities.size():
+		var state := "открыто" if hero.ability_unlocked(selected_technique, index) else "с освоения %d" % Cultivation.ABILITY_UNLOCK_LEVELS[index]
+		rows.append("%s · %s" % [manual.abilities[index].name, state])
+	rows.append("Пассивно · +%d%% к познанию" % hero.manual_levels[selected_technique])
+	if selected_technique == 1:
+		rows.append("+%d к поглощению" % hero.ice_absorption_bonus())
+	technique_abilities.text = "\n".join(rows)
+	activate_technique.visible = hero.active_manual != selected_technique
+
+func select_technique(index: int) -> void:
+	selected_technique = index
+	show_page(Page.TECHNIQUES)
+
+func apply_selected_technique() -> void:
+	simulation.hero.select_manual(selected_technique)
+	refresh()
+
+func build_abilities(page: VBoxContainer) -> void:
+	var grid := split(page)
+	var abilities := make_panel(grid, Style.PAPER)
+	label_in(abilities, ability_count, "", 12)
+	var hint := Label.new()
+	label_in(abilities, hint, "Перетащи умение на панель внизу.", 12)
+	hint.add_theme_color_override("font_color", Style.MUTED)
+	locked_icon = Style.ability_icon(2, Style.MUTED.lightened(0.2))
+	for manual_index in Cultivation.MANUALS.size():
+		for ability_index in Cultivation.ABILITY_TYPES.size():
+			var index := ability_buttons.size()
+			var button := make_choice("", abilities, select_ability.bind(index))
+			button.set_drag_forwarding(drag_ability.bind(index), Callable(), Callable())
+			ability_buttons.append(button)
+			ability_icons.append(Style.ability_icon(ability_index, Style.TINTS[manual_index]))
+	var detail := make_panel(grid, Style.INSET)
+	label_in(detail, ability_title, "", 21, true)
+	label_in(detail, ability_detail)
+	meter(detail, mastery_bar, Style.JADE)
+	label_in(detail, ability_status, "", 12)
+	ability_status.add_theme_color_override("font_color", Style.MUTED)
+	ability_cast.text = "Применить"
+	ability_cast.pressed.connect(apply_selected_ability)
+	detail.add_child(ability_cast)
+	ability_meditate.pressed.connect(meditate_on_selected_ability)
+	detail.add_child(ability_meditate)
+	ability_source.text = "Открыть технику"
+	ability_source.pressed.connect(open_ability_source)
+	detail.add_child(ability_source)
+
+func refresh_abilities(hero: Cultivation) -> void:
+	var types := Cultivation.ABILITY_TYPES.size()
+	if hero.manual_levels[source_manual(selected_ability)] == 0:
+		selected_ability = hero.active_manual * types
+	var opened := 0
+	var total := 0
+	for index in ability_buttons.size():
+		var manual_index := source_manual(index)
+		var kind := index % types
+		var button := ability_buttons[index]
+		button.visible = hero.manual_levels[manual_index] > 0
+		if not button.visible:
+			continue
+		total += 1
+		var unlocked := hero.ability_unlocked(manual_index, kind)
+		if unlocked:
+			opened += 1
+		var manual: Dictionary = Cultivation.MANUALS[manual_index]
+		var status := "Мастерство %d" % hero.ability_mastery(index) if unlocked else "Закрыто"
+		button.text = "%s\n%s · %s" % [manual.abilities[kind].name, Cultivation.ABILITY_TYPES[kind], status]
+		button.icon = ability_icons[index] if unlocked else locked_icon
+		button.set_pressed_no_signal(index == selected_ability)
+		var tooltip := Style.ability_tooltip(hero, index)
+		if button.tooltip_text != tooltip:
+			button.tooltip_text = tooltip
+	ability_count.text = "ОТКРЫТО %d ИЗ %d" % [opened, total]
+	var manual_index := source_manual(selected_ability)
+	var kind := selected_ability % types
+	var manual: Dictionary = Cultivation.MANUALS[manual_index]
+	var ability: Dictionary = manual.abilities[kind]
+	var level := hero.ability_mastery(selected_ability)
+	var unlocked := level > 0
+	var mastery := "Откроется при освоении %d · сейчас %d" % [Cultivation.ABILITY_UNLOCK_LEVELS[kind], hero.manual_levels[manual_index]]
+	for control in [mastery_bar, ability_cast, ability_meditate, ability_status]:
+		control.visible = unlocked
+	if unlocked:
+		mastery = "Мастерство · уровень %d" % level
+		mastery_bar.max_value = hero.ability_mastery_target(selected_ability)
+		mastery_bar.value = hero.ability_progress(selected_ability) if level < Cultivation.MAX_ABILITY_MASTERY else mastery_bar.max_value
+		if level < Cultivation.MAX_ABILITY_MASTERY:
+			mastery += " · %.1f / %.0f" % [mastery_bar.value, mastery_bar.max_value]
+		mastery += "\n" + Style.ability_parameters(hero, selected_ability)
+		var reason := simulation.cast_requirement(selected_ability)
+		ability_cast.disabled = not reason.is_empty()
+		ability_cast.tooltip_text = reason
+		ability_status.text = reason
+		ability_status.visible = not reason.is_empty()
+		var training := simulation.hero_meditating and simulation.meditation_ability == selected_ability
+		ability_meditate.text = "Остановить практику" if training else "Медитировать на умении"
+		ability_meditate.disabled = hero.hp <= 0.0 or (level >= Cultivation.MAX_ABILITY_MASTERY and not training)
+	ability_title.text = ability.name
+	ability_detail.text = "%s · %s\n%s\n\n%s" % [
+		Cultivation.ABILITY_TYPES[kind], manual.name, ability.description, mastery,
+	]
+
+func apply_selected_ability() -> void:
+	if simulation.begin_ability(selected_ability):
+		cast_started.emit()
+	refresh()
+
+func drag_ability(_position: Vector2, index: int) -> Variant:
+	if not simulation.hero.knows_ability(index):
+		return null
+	return Style.drag_ability(ability_buttons[index], index, ability_icons[index])
+
+func meditate_on_selected_ability() -> void:
+	simulation.meditate_on_ability(selected_ability)
+	refresh()
+
+func select_ability(index: int) -> void:
+	selected_ability = index
+	refresh()
+
+func open_ability_source() -> void:
+	select_technique(source_manual(selected_ability))
+
+func source_manual(index: int) -> int:
+	return Cultivation.ability_manual(index)
+
+func show_practice(hero: Cultivation, index: int, text: Label, bar: ProgressBar) -> void:
+	var level := hero.manual_levels[index]
+	if index == hero.active_manual and hero.level() == 10 and hero.realm() < Cultivation.PILLS.size() and level >= hero.rank:
+		text.text = "Готовность к прорыву · %.0f / %.0f" % [hero.breakthrough, Cultivation.BREAKTHROUGH_TARGET]
+		if hero.can_break_through():
+			text.text += "\nПилюля в рюкзаке · шанс %.0f%%" % (hero.chance() * 100.0)
+		elif hero.ready_for_pill():
+			text.text += "\nЗа пилюлей можно обратиться к Ло Вэнь."
+		bar.max_value = Cultivation.BREAKTHROUGH_TARGET
+		bar.value = hero.breakthrough
+	elif level >= Cultivation.MANUALS[index].ceiling:
+		text.text = "Освоение %d · достигнут предел" % level
+		if index == hero.active_manual and hero.rank < 30:
+			text.text += "\nДля дальнейшего роста выбери технику следующей стадии."
+		bar.value = bar.max_value
+	else:
+		var target := hero.knowledge_target(index)
+		text.text = "Освоение %d\nПознание %.1f / %.0f" % [level, hero.manual_progress[index], target]
+		bar.max_value = target
+		bar.value = hero.manual_progress[index]
+
+func toggle_meditation() -> void:
+	simulation.toggle_hero_meditation()
+	refresh()
+
+func split(parent: Control) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 10)
+	parent.add_child(grid)
+	columns.append(grid)
+	return grid
+
+func make_panel(parent: Control, fill: Color, padding := 10.0) -> VBoxContainer:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN if parent is GridContainer else Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", Style.box(fill, Style.RULE, padding))
+	parent.add_child(panel)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 7)
+	panel.add_child(content)
+	return content
+
+func label_in(parent: Control, label: Label, caption := "", font_size := 14, heading := false) -> void:
+	label.text = caption
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.add_theme_font_size_override("font_size", font_size)
+	if heading:
+		label.add_theme_font_override("font", serif)
+	parent.add_child(label)
+
+func make_choice(caption: String, parent: Control, action: Callable) -> Button:
+	var button := Button.new()
+	button.text = caption
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.toggle_mode = true
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.custom_minimum_size.y = 42
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	button.add_theme_constant_override("icon_max_width", 23)
+	button.expand_icon = true
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	button.pressed.connect(action)
+	parent.add_child(button)
+	return button
+
+func meter(parent: Control, bar: ProgressBar, tint: Color, maximum := 100.0) -> void:
+	bar.show_percentage = false
+	bar.max_value = maximum
+	bar.step = 0.0
+	bar.custom_minimum_size.y = 6.0
+	bar.add_theme_stylebox_override("background", Style.box(Style.BINDING, Style.BINDING))
+	bar.add_theme_stylebox_override("fill", Style.box(tint, tint))
+	parent.add_child(bar)

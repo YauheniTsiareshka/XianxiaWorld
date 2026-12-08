@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Cultivation = preload("res://cultivation_state.gd")
+const Abilities = preload("res://hero_abilities.gd")
 
 func _initialize() -> void:
 	var failure := check()
@@ -8,7 +9,7 @@ func _initialize() -> void:
 		printerr("FAIL: ", failure)
 		quit(1)
 		return
-	print("PASS: personal and manual levels, segmented qi recovery, pill consumption, retry chances and injury")
+	print("PASS: cultivation, qi recovery, breakthroughs, independent mastery and training combat")
 	quit()
 
 func check() -> String:
@@ -56,4 +57,47 @@ func check() -> String:
 	veteran.practice(1.0, 1.0)
 	if veteran.qi <= 0.0 or veteran.breakthrough != 0.0:
 		return "An injured cultivator must recover qi without gaining knowledge or breakthrough progress."
+	var student := Cultivation.new()
+	if not student.has_method("ability_mastery"):
+		return "An opened ability must have its own tracked mastery."
+	var initial_cost: float = student.ability_cost(0)
+	if student.ability_mastery(0) != 1 or student.ability_mastery(1) != 0:
+		return "The starter attack begins at mastery one and the defense remains locked."
+	student.train_ability(1, 200.0)
+	student.train_ability(0, 20.0)
+	if student.ability_mastery(0) <= 1 or student.ability_cost(0) >= initial_cost or student.rank != 1 or student.manual_levels[0] != 1:
+		return "Training an ability must improve its casting without raising the rank or manual level."
+	student.manual_levels[0] = 5
+	if student.ability_mastery(1) != 1:
+		return "Experience offered while an ability is locked must not be stored."
+	student.qi = 0.0
+	student.injured = true
+	student.practice_ability(1, 2.0, 1.0)
+	if student.qi <= 0.0 or student.ability_mastery(1) != 1:
+		return "An injured hero still recovers qi while meditating but cannot gain mastery."
+	student.injured = false
+	student.practice_ability(1, 2.0, 1.0)
+	if student.ability_mastery(1) <= 1 or student.manual_progress[0] != 0.0:
+		return "Focused meditation must train the chosen ability and leave manual progress untouched."
+	student.train_ability(0, 100000.0)
+	if student.ability_mastery(0) != Cultivation.MAX_ABILITY_MASTERY or student.ability_progress(0) != 0.0:
+		return "Mastery must stop at its cap and discard excess progress."
+	var trained := Cultivation.new(5)
+	var combat := Abilities.new()
+	var point := Abilities.TARGET_POINT + Vector2(4, 0)
+	if combat.begin(trained, 0, point + Vector2(50, 0), true).is_empty():
+		return "An attack must reject an out-of-range target."
+	combat.begin(trained, 0, point, true)
+	combat.advance(0.7, trained, point, true)
+	if combat.target_hp > 0.0 or combat.response_remaining <= 0.0:
+		return "The target must still pulse when an attack depletes it, so higher-level heroes can practice defense."
+	combat.begin(trained, 1, point, true)
+	var before := trained.qi
+	combat.advance(1.1, trained, point, true)
+	var expected := trained.ability_cost(1) + 60.0
+	if not combat.hit_hero or not is_equal_approx(before - trained.qi, expected):
+		return "A defense prepared before the target pulse must absorb it even within one update at level five."
+	combat.advance(5.0, trained, point, true)
+	if combat.guard_bonus != 0.0 or combat.target_hp != Abilities.TARGET_HP:
+		return "The guard must expire and the depleted training target must reset."
 	return ""

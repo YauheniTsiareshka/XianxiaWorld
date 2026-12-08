@@ -92,6 +92,8 @@ func _physics_process(delta: float) -> void:
 	if not loaded:
 		return
 	var speaker = terrain_view.conversation.resident if terrain_view != null else null
+	if simulation.abilities.casting >= 0 and terrain_view != null and terrain_view.hero_movement() != Vector2.ZERO:
+		simulation.cancel_cast("Применение прервано движением.")
 	simulation.advance(delta, speaker)
 	if terrain_view == null:
 		map_clock_elapsed += delta
@@ -195,6 +197,7 @@ func open_terrain(point: Vector2, caption: String, preview_hero := false) -> voi
 	update_buttons()
 
 func close_terrain() -> void:
+	simulation.cancel_cast("Применение прервано.")
 	terrain_view.hide()
 	terrain_view.queue_free()
 	terrain_view = null

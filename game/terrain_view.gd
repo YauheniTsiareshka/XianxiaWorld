@@ -13,6 +13,9 @@ const TownWall = preload("res://town_wall.gd")
 const WorldSimulation = preload("res://world_simulation.gd")
 const CharacterPanel = preload("res://character_panel.gd")
 const HudDock = preload("res://hud_dock.gd")
+const AbilityBar = preload("res://ability_bar.gd")
+const AbilityEffects = preload("res://ability_effects.gd")
+const Cultivation = preload("res://cultivation_state.gd")
 const WindowLayout = preload("res://window_layout.gd")
 const ShoreShader = preload("res://shore_transitions.gdshader")
 const LAND_TRANSITION_CHANNELS := {
@@ -21,6 +24,7 @@ const LAND_TRANSITION_CHANNELS := {
 	Terrain.Ground.TROPICS: 2,
 }
 const ZOOM_LEVELS := [4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 40.0]
+const TRACKPAD_ZOOM_DELTA := 1.0
 const DEFAULT_ZOOM := 2
 const TOWN_ZOOM := 4
 const HERO_PREVIEW_ZOOM := 6
@@ -45,6 +49,7 @@ var simulation := WorldSimulation.new()
 var window_layout: WindowLayout
 var center := Vector2.ZERO
 var zoom_level := DEFAULT_ZOOM
+var trackpad_zoom_delta := 0.0
 var chunks := {}
 var loaded_cells := 0
 var area := Control.new()
@@ -69,7 +74,9 @@ var nearby_resident: TownResident
 var conversation := TownConversation.new()
 var character_panel := CharacterPanel.new()
 var dock := HudDock.new()
+var ability_bar := AbilityBar.new()
 var hero_activity := Label.new()
+var ability_effects := AbilityEffects.new()
 var ui_elapsed := 0.0
 var hero_meditation_mark: Line2D
 var town_signs := Node2D.new()
@@ -131,6 +138,8 @@ func _ready() -> void:
 	scenery.y_sort_enabled = true
 	area.add_child(scenery)
 	scenery.add_child(hero)
+	ability_effects.simulation = simulation
+	area.add_child(ability_effects)
 	area.add_child(town_signs)
 	add_child(conversation)
 	conversation.visibility_changed.connect(queue_redraw)
@@ -140,11 +149,17 @@ func _ready() -> void:
 	character_panel.layout_preferences = window_layout if window_layout != null else WindowLayout.new()
 	add_child(character_panel)
 	character_panel.windows_changed.connect(sync_dock)
+	character_panel.scroll.cast_started.connect(character_panel.close_all)
 	dock.hide()
 	add_child(dock)
-	dock.attributes.pressed.connect(func() -> void: toggle_character_panel(0))
-	dock.backpack.pressed.connect(func() -> void: toggle_character_panel(1))
+	dock.attributes.pressed.connect(toggle_character_panel.bind(CharacterPanel.Scroll.Page.ATTRIBUTES))
+	dock.backpack.pressed.connect(toggle_character_panel.bind(CharacterPanel.Scroll.Page.BACKPACK))
+	dock.abilities.pressed.connect(toggle_character_panel.bind(CharacterPanel.Scroll.Page.ABILITIES))
 	dock.meditation.pressed.connect(toggle_meditation)
+	ability_bar.simulation = simulation
+	ability_bar.hide()
+	add_child(ability_bar)
+	ability_bar.slot_pressed.connect(use_ability_slot)
 	hero_activity.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hero_activity.add_theme_color_override("font_outline_color", BACKGROUND)
 	hero_activity.add_theme_constant_override("outline_size", 5)
@@ -171,6 +186,8 @@ func show_location(world: Dictionary, point: Vector2, title: String, preview_her
 		if town != null:
 			caption = "Порт Белой Цапли · регион 17"
 		frames = RasterArt.hero_frames()
+		if not frames.is_empty():
+			character_panel.scroll.portrait.texture = frames.front()
 		walk_frames = RasterArt.hero_walk_frames()
 		if walk_frames.size() == HERO_DIRECTIONS.size() * FRAMES_PER_DIRECTION:
 			walk_heights.resize(HERO_DIRECTIONS.size())
@@ -182,6 +199,7 @@ func show_location(world: Dictionary, point: Vector2, title: String, preview_her
 		hero.visible = not frames.is_empty()
 		facing_button.visible = hero.visible
 		dock.visible = hero.visible
+		ability_bar.visible = hero.visible
 	chunks.clear()
 	painted_tiles = Rect2i()
 	rebuild()
@@ -190,6 +208,8 @@ func replace_world(world: Dictionary) -> void:
 	if simulation.seed != world.seed:
 		simulation.load_map(world)
 	terrain = simulation.terrain
+	if hero.visible:
+		simulation.hero_point = hero_position
 	load_town()
 	chunks.clear()
 	painted_tiles = Rect2i()
@@ -293,32 +313,63 @@ func _physics_process(delta: float) -> void:
 	if terrain == null:
 		return
 	if hero.visible and not conversation.visible and not character_panel.any_open():
-		var direction := Input.get_vector(&"walk_west", &"walk_east", &"walk_north", &"walk_south")
+		var direction := hero_movement()
 		advance_hero(direction, delta)
 		if walking and direction.y < 0:
 			greet_at_gate()
 	position_residents()
+	if hero.visible:
+		ability_effects.queue_redraw()
 	ui_elapsed += delta
 	if ui_elapsed >= 0.1:
 		ui_elapsed = 0.0
 		refresh_character()
 
+func hero_movement() -> Vector2:
+	if not hero.visible or conversation.visible or character_panel.any_open():
+		return Vector2.ZERO
+	return Input.get_vector(&"walk_west", &"walk_east", &"walk_north", &"walk_south")
+
 func refresh_character() -> void:
 	character_panel.refresh()
+	if ability_bar.visible:
+		ability_bar.refresh()
 	hero_meditation_mark.visible = hero.visible and simulation.hero_meditating
-	hero_activity.text = "Медитация · M" if simulation.hero_meditating else simulation.hero_notice
+	hero_activity.text = simulation.hero_notice
+	if simulation.hero_meditating:
+		var meditation := simulation.meditation_label() + " · M"
+		hero_activity.text = meditation if hero_activity.text.is_empty() else hero_activity.text + "\n" + meditation
+	elif simulation.abilities.casting >= 0:
+		hero_activity.text = "Подготовка: " + Cultivation.ability_definition(simulation.abilities.casting).name
+	elif simulation.abilities.guard_remaining > 0.0:
+		var guard := "Защита · +%.0f к поглощению · %.1f с" % [simulation.abilities.guard_bonus, simulation.abilities.guard_remaining]
+		hero_activity.text = guard if hero_activity.text.is_empty() else hero_activity.text + "\n" + guard
+	elif hero_activity.text.is_empty() and simulation.has_training_target() and hero_position.distance_to(simulation.abilities.TARGET_POINT) <= 10.0:
+		hero_activity.text = "K — умения · Перетащи приём на панель внизу"
 	hero_activity.visible = hero.visible and not hero_activity.text.is_empty() and not character_panel.any_open()
 	sync_dock()
 	queue_redraw()
 
 func sync_dock() -> void:
-	dock.attributes.set_pressed_no_signal(character_panel.is_open(0))
-	dock.backpack.set_pressed_no_signal(character_panel.is_open(1))
+	dock.attributes.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.ATTRIBUTES))
+	dock.backpack.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.BACKPACK))
+	dock.abilities.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.ABILITIES))
 	dock.meditation.set_pressed_no_signal(simulation.hero_meditating)
 	dock.meditation.disabled = conversation.visible
 
 func toggle_meditation() -> void:
 	simulation.toggle_hero_meditation()
+	refresh_character()
+
+func use_ability_slot(id: int) -> void:
+	if conversation.visible:
+		return
+	if id < 0:
+		if not character_panel.is_page_open(CharacterPanel.Scroll.Page.ABILITIES):
+			toggle_character_panel(CharacterPanel.Scroll.Page.ABILITIES)
+		return
+	if simulation.begin_ability(id):
+		character_panel.close_all()
 	refresh_character()
 
 func position_residents() -> void:
@@ -365,19 +416,19 @@ func add_meditation_mark(sprite: Sprite2D) -> Line2D:
 	sprite.add_child(mark)
 	return mark
 
-func toggle_character_panel(index: int) -> void:
-	if character_panel.is_open(index):
-		character_panel.windows[index].hide()
+func toggle_character_panel(page: int) -> void:
+	if character_panel.is_page_open(page):
+		character_panel.journal.hide()
 	else:
 		conversation.dismiss()
-		character_panel.open(index)
+		character_panel.open_page(page)
 		walking = false
 		position_hero()
 	refresh_character()
 
 func open_supplies() -> void:
 	conversation.dismiss()
-	character_panel.open(2)
+	character_panel.supplies.open()
 	refresh_character()
 
 func greet_at_gate() -> void:
@@ -397,6 +448,7 @@ func greet_at_gate() -> void:
 func talk_to(resident: TownResident) -> void:
 	if conversation.start(resident):
 		simulation.stop_hero_meditation("Медитация прервана разговором.")
+		simulation.cancel_cast("Применение прервано разговором.")
 		simulation.hero_greeted = simulation.hero_greeted or resident.is_gate_guard()
 		walking = false
 		walk_time = 0.0
@@ -408,6 +460,7 @@ func advance_hero(direction: Vector2, delta: float) -> void:
 	var previous := hero_position
 	if direction != Vector2.ZERO:
 		simulation.stop_hero_meditation("Медитация прервана движением.")
+		simulation.cancel_cast("Применение прервано движением.")
 		if absf(direction.x) > absf(direction.y):
 			facing = 1 if direction.x > 0 else 3
 		else:
@@ -496,20 +549,36 @@ func position_hero() -> void:
 	facing_button.position = Vector2(back.position.x - facing_button.size.x - 12, 30)
 
 func _gui_input(event: InputEvent) -> void:
-	if terrain == null or not event is InputEventMouseButton or not event.pressed:
+	if terrain == null or not (event is InputEventMouseButton or event is InputEventPanGesture):
 		return
-	if not area.get_rect().has_point(event.position):
+	var viewport_rect := area.get_rect()
+	if not viewport_rect.has_point(event.position):
+		trackpad_zoom_delta = 0.0
 		return
-	var step: int
-	match event.button_index:
-		MOUSE_BUTTON_WHEEL_UP: step = 1
-		MOUSE_BUTTON_WHEEL_DOWN: step = -1
-		_: return
+	var step := 0
+	if event is InputEventPanGesture:
+		var vertical: float = event.delta.y
+		if absf(vertical) <= absf(event.delta.x):
+			return
+		if trackpad_zoom_delta * vertical < 0.0:
+			trackpad_zoom_delta = 0.0
+		trackpad_zoom_delta += vertical
+		var notches := int(trackpad_zoom_delta / TRACKPAD_ZOOM_DELTA)
+		trackpad_zoom_delta -= notches * TRACKPAD_ZOOM_DELTA
+		step = -notches
+	elif event.pressed:
+		match event.button_index:
+			MOUSE_BUTTON_WHEEL_UP: step = 1
+			MOUSE_BUTTON_WHEEL_DOWN: step = -1
+			_: return
+		trackpad_zoom_delta = 0.0
+	else:
+		return
 	accept_event()
 	var next_level := clampi(zoom_level + step, 0, ZOOM_LEVELS.size() - 1)
 	if next_level == zoom_level:
 		return
-	var offset: Vector2 = event.position - area.get_rect().get_center()
+	var offset: Vector2 = event.position - viewport_rect.get_center()
 	center += offset / display_tile() - offset / float(ZOOM_LEVELS[next_level])
 	zoom_level = next_level
 	rebuild()
@@ -533,13 +602,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	if hero.visible:
-		if not event.echo and key in [KEY_M, KEY_C, KEY_B]:
+		if not event.echo and key in [KEY_M, KEY_C, KEY_B, KEY_K]:
 			match key:
 				KEY_M: toggle_meditation()
-				KEY_C: toggle_character_panel(0)
-				KEY_B: toggle_character_panel(1)
+				KEY_C: toggle_character_panel(CharacterPanel.Scroll.Page.ATTRIBUTES)
+				KEY_B: toggle_character_panel(CharacterPanel.Scroll.Page.BACKPACK)
+				KEY_K: toggle_character_panel(CharacterPanel.Scroll.Page.ABILITIES)
 			accept_event()
 			return
+		if not event.echo and not event.is_command_or_control_pressed() and not event.alt_pressed and not event.shift_pressed:
+			if ability_bar.activate_key(key):
+				accept_event()
+				return
 		if character_panel.any_open():
 			return
 		if key == KEY_E and not event.echo and nearby_resident != null:
@@ -572,13 +646,19 @@ func rebuild() -> void:
 	if area.size.x <= 0 or area.size.y <= 0:
 		return
 	dock.fit(area.get_rect())
+	ability_bar.fit(area.get_rect(), dock.position.x)
 	hero_activity.position = area.position + Vector2(12, 10)
-	var window_insets := Vector2(20, dock.size.y + 30)
+	var window_insets := Vector2(20, maxf(dock.size.y, ability_bar.size.y) + 30)
 	character_panel.fit(Rect2(area.position + Vector2(10, 10), (area.size - window_insets).max(Vector2.ZERO)))
 	var pixels := display_tile()
 	var top_left := center - area.size / (2.0 * pixels)
 	scenery.position = (scenery_origin - top_left) * pixels
 	scenery.scale = Vector2.ONE * pixels
+	ability_effects.position = scenery.position
+	ability_effects.scale = scenery.scale
+	ability_effects.origin = scenery_origin
+	ability_effects.visible = hero.visible
+	ability_effects.show_target = town != null and simulation.has_training_target()
 	update_cutaway(top_left, pixels)
 	position_hero()
 	position_residents()
@@ -699,9 +779,9 @@ func _draw() -> void:
 	var length := meters * pixels
 	draw_line(bar, bar + Vector2(length, 0), INK, 2)
 	draw_string(font, bar + Vector2(length + 10, 4), "%d м" % meters, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MUTED)
-	var hint := "Колесо — масштаб   ·   Стрелки — перемещение"
+	var hint := "Прокрутка — масштаб   ·   Стрелки — перемещение"
 	if hero.visible:
-		hint = "WASD / стрелки — ходьба   ·   Колесо — масштаб"
+		hint = "WASD / стрелки — ходьба   ·   Прокрутка — масштаб"
 		if nearby_resident != null:
 			hint = "E — поговорить: " + nearby_resident.person_name + "   ·   " + hint
 	if conversation.visible:

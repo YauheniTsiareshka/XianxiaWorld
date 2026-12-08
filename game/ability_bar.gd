@@ -1,0 +1,121 @@
+extends PanelContainer
+
+signal slot_pressed(ability_id: int)
+
+const Cultivation = preload("res://cultivation_state.gd")
+const Simulation = preload("res://world_simulation.gd")
+const DockStyle = preload("res://hud_dock.gd")
+const AbilityStyle = preload("res://wanderer_scroll_style.gd")
+const EMPTY_TOOLTIP := "Открыть умения\nПеретащи умение из Свитка в эту ячейку."
+
+var simulation: Simulation
+var slots: Array[Button] = []
+var icons: Array[Texture2D] = []
+var slot_face := DockStyle.button_face(Color("142729"), Color("465c54"))
+var cast_face := DockStyle.button_face(Color("284a43"), Color("a6cba8"))
+
+func _ready() -> void:
+	name = "AbilityBar"
+	mouse_force_pass_scroll_events = false
+	theme = Theme.new()
+	AbilityStyle.style_tooltip(theme)
+	add_theme_stylebox_override("panel", DockStyle.dock_face())
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	add_child(row)
+	for manual_index in Cultivation.MANUALS.size():
+		for kind in Cultivation.ABILITY_TYPES.size():
+			icons.append(AbilityStyle.ability_icon(kind, AbilityStyle.TINTS[manual_index]))
+	var hover := DockStyle.button_face(Color("304c50"), Color("ae9670"))
+	for index in simulation.abilities.slotted.size():
+		var slot := Button.new()
+		slot.name = "Slot%d" % index
+		slot.custom_minimum_size = Vector2(38, 38)
+		slot.add_theme_constant_override("icon_max_width", 26)
+		slot.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		slot.expand_icon = true
+		slot.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		slot.add_theme_stylebox_override("hover", hover)
+		slot.add_theme_stylebox_override("pressed", cast_face)
+		slot.pressed.connect(press_slot.bind(index))
+		slot.gui_input.connect(clear_on_right_click.bind(index))
+		slot.set_drag_forwarding(drag_slot.bind(index), accepts_ability, drop_ability.bind(index))
+		slots.append(slot)
+		row.add_child(slot)
+		var number := Label.new()
+		number.text = str(index + 1)
+		number.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		number.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		number.add_theme_font_size_override("font_size", 11)
+		number.add_theme_color_override("font_color", Color("aac4b4"))
+		slot.add_child(number)
+		number.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		number.offset_left = -16.0
+		number.offset_right = -3.0
+		number.offset_top = -17.0
+		number.offset_bottom = -2.0
+	refresh()
+
+func fit(bounds: Rect2, dock_left: float) -> void:
+	size = get_combined_minimum_size()
+	var left := bounds.position.x + 10.0
+	var right := maxf(left, dock_left - size.x - 8.0)
+	position = Vector2(clampf(bounds.get_center().x - size.x * 0.5, left, right), bounds.end.y - size.y - 10.0)
+
+func refresh() -> void:
+	var hero := simulation.hero
+	var available := simulation.has_training_target()
+	for index in slots.size():
+		var slot := slots[index]
+		var id := simulation.abilities.slotted[index]
+		var filled := hero.knows_ability(id)
+		slot.icon = icons[id] if filled else null
+		slot.text = "" if filled else "+"
+		var face := cast_face if filled and id == simulation.abilities.casting else slot_face
+		if slot.get_theme_stylebox("normal") != face:
+			slot.add_theme_stylebox_override("normal", face)
+		var tooltip := EMPTY_TOOLTIP
+		if filled:
+			tooltip = AbilityStyle.ability_tooltip(hero, id)
+			var reason := simulation.abilities.cast_requirement(hero, id, simulation.hero_point, available)
+			if not reason.is_empty():
+				tooltip += "\n\n" + reason
+			tooltip += "\n\nКлик или %d — применить · правый клик — убрать" % (index + 1)
+		if slot.tooltip_text != tooltip:
+			slot.tooltip_text = tooltip
+
+func activate_key(key: Key) -> bool:
+	var index := key - KEY_1
+	if key >= KEY_KP_1:
+		index = key - KEY_KP_1
+	if index < 0 or index >= slots.size():
+		return false
+	if simulation.abilities.slotted[index] >= 0 and not get_viewport().gui_is_dragging():
+		press_slot(index)
+	return true
+
+func press_slot(index: int) -> void:
+	slot_pressed.emit(simulation.abilities.slotted[index])
+
+func clear_on_right_click(event: InputEvent, index: int) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		simulation.abilities.clear_slot(index)
+		slots[index].accept_event()
+		refresh()
+
+func drag_slot(_position: Vector2, index: int) -> Variant:
+	var id := simulation.abilities.slotted[index]
+	if not simulation.hero.knows_ability(id):
+		return null
+	return AbilityStyle.drag_ability(slots[index], id, icons[id])
+
+func accepts_ability(_position: Vector2, data: Variant) -> bool:
+	if not data is Dictionary:
+		return false
+	var id: Variant = data.get("ability_id")
+	return id is int and simulation.hero.knows_ability(id)
+
+func drop_ability(at_position: Vector2, data: Variant, index: int) -> void:
+	if accepts_ability(at_position, data):
+		simulation.abilities.assign_slot(simulation.hero, index, data.ability_id)
+		refresh()

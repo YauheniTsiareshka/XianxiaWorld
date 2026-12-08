@@ -133,6 +133,10 @@ func run() -> void:
 	if not shoal_failure.is_empty():
 		fail(shoal_failure)
 		return
+	var ability_failure := await check_ability_gameplay(view)
+	if not ability_failure.is_empty():
+		fail(ability_failure)
+		return
 	var simulation_failure := check_background_simulation(view)
 	if not simulation_failure.is_empty():
 		fail(simulation_failure)
@@ -156,6 +160,10 @@ func run() -> void:
 	var cursor: Vector2 = detail.area.position + detail.area.size * Vector2(0.73, 0.31)
 	var offset: Vector2 = cursor - detail.area.position - detail.area.size * 0.5
 	var before: Vector2 = Vector2(detail.center) + offset / (TileArt.TILE_PIXELS * initial_scale)
+	var trackpad_failure := check_trackpad_zoom(detail, cursor)
+	if not trackpad_failure.is_empty():
+		fail(trackpad_failure)
+		return
 	scroll(cursor, MOUSE_BUTTON_WHEEL_UP)
 	var zoomed_scale: float = detail.ground.scale.x
 	var after: Vector2 = Vector2(detail.center) + offset / (TileArt.TILE_PIXELS * zoomed_scale)
@@ -222,28 +230,38 @@ func run() -> void:
 		return
 	DirAccess.remove_absolute(path)
 	DirAccess.remove_absolute(path + ".ui.cfg")
-	print("PASS: region 17 with %d enterable buildings and %d trees, schedules, cultivation, dialogue, draggable windows and saved layout, terrain transitions and live reload" % [buildings, trees])
+	print("PASS: region 17 with %d enterable buildings and %d trees, ability bar, tooltips, casts and meditation, dialogue, window layout, mouse and trackpad zoom, terrain transitions and live reload" % [buildings, trees])
 	quit()
 
 func check_floating_windows(view: Control, layout_path: String) -> String:
 	var detail = view.terrain_view
 	var dock = detail.dock
 	var panel = detail.character_panel
+	var previous_size := root.size
+	root.size = Vector2i(1040, 790)
+	await process_frame
+	await process_frame
 	var bounds: Rect2 = detail.area.get_rect()
 	if not bounds.encloses(dock.get_rect()) or dock.get_rect().end.distance_to(bounds.end) > 24.0:
 		return "The launcher must sit inside the bottom-right of the gameplay area."
 	dock.attributes.pressed.emit()
+	var journal = panel.get_node_or_null("wanderer_scroll")
+	if journal == null or not journal.visible:
+		return "The attributes launcher must open the Wanderer's Scroll."
+	var scroll = panel.scroll
+	if scroll.page_buttons.size() != 4 or scroll.current_page != 0:
+		return "The scroll must open at Attributes and expose all four pages."
 	dock.backpack.pressed.emit()
 	await process_frame
 	await process_frame
-	var stats = panel.windows[0]
-	var bag = panel.windows[1]
-	if not stats.visible or not bag.visible:
-		return "The attributes and backpack windows must open independently."
-	var stats_position: Vector2 = stats.position
-	var from: Vector2 = bag.header.get_global_rect().position + Vector2(30, 12)
-	var movement := Vector2(80, -110)
-	var before: Vector2 = bag.position
+	if not journal.visible or scroll.current_page != 1 or dock.attributes.button_pressed or not dock.backpack.button_pressed:
+		return "The backpack launcher must switch the same scroll to its backpack page."
+	scroll.page_buttons[3].pressed.emit()
+	if scroll.current_page != 3 or dock.backpack.button_pressed:
+		return "The scroll must change tabs and synchronize the dock."
+	var from: Vector2 = journal.header.get_global_rect().position + Vector2(30, 12)
+	var movement := Vector2(-60, -80)
+	var before: Vector2 = journal.position
 	send_mouse_button(from, true)
 	var motion := InputEventMouseMotion.new()
 	motion.position = from + movement
@@ -252,18 +270,28 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
 	root.push_input(motion, true)
 	send_mouse_button(from + movement, false)
-	if before.distance_to(bag.position) < 70.0 or stats.position != stats_position:
-		return "Dragging the backpack title must move only the backpack."
-	var saved: Vector2 = bag.position
+	if before.distance_to(journal.position) < 15.0:
+		return "Dragging the scroll title must move the scroll."
+	var saved: Vector2 = journal.position
 	var restored = view.window_layout.get_script().new(layout_path)
-	if restored.position_for(&"backpack", Vector2.ZERO) != saved:
-		return "A new layout store must recover the position saved when dragging ended."
+	if restored.position_for(&"wanderer_scroll", Vector2.ZERO) != saved:
+		return "A new layout store must recover the position saved when dragging the scroll."
 	dock.backpack.pressed.emit()
+	dock.backpack.pressed.emit()
+	if journal.visible:
+		return "Pressing the open page's shortcut again must hide the scroll."
 	dock.backpack.pressed.emit()
 	detail.rebuild()
-	if bag.position != saved or not stats.visible:
-		return "Closing and reopening one window must preserve its position and leave the other open."
+	if journal.position != saved or not journal.visible:
+		return "Closing and reopening the scroll must preserve its position."
+	root.size = Vector2i(640, 580)
+	await process_frame
+	await process_frame
+	if not journal.workspace.encloses(journal.get_rect()) or not scroll.paper_scroll.get_global_rect().has_area():
+		return "The scroll and its content viewport must fit the minimum game window."
 	panel.close_all()
+	root.size = previous_size
+	await process_frame
 	return ""
 
 func send_mouse_button(point: Vector2, down: bool) -> void:
@@ -274,6 +302,144 @@ func send_mouse_button(point: Vector2, down: bool) -> void:
 	event.pressed = down
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
 	root.push_input(event, true)
+
+func check_ability_gameplay(view: Control) -> String:
+	var detail = view.terrain_view
+	var panel = detail.character_panel
+	var sim = view.simulation
+	var original_hero = sim.hero
+	if sim.get("abilities") == null:
+		return "Skills need a world simulation for casts and training."
+	var original_combat = sim.abilities
+	var original_point: Vector2 = detail.hero_position
+	var original_center: Vector2 = detail.center
+	sim.hero = original_hero.get_script().new()
+	sim.abilities = original_combat.get_script().new()
+	var hero = sim.hero
+	detail.hero_position = Vector2(24672, 85661)
+	detail.center = detail.hero_position
+	sim.hero_point = detail.hero_position
+	detail.rebuild()
+	if not detail.has_solid_ground(sim.abilities.TARGET_POINT):
+		return "The starting training target must stand on walkable ground."
+	var bar = detail.get_node_or_null("AbilityBar")
+	if bar == null or not bar.visible or bar.slots.size() != 6:
+		return "The hero view must show a six-slot ability bar."
+	if bar.get_global_rect().intersects(detail.dock.get_global_rect()):
+		return "The ability slots and game launchers must not overlap."
+	tap_key(KEY_K)
+	await process_frame
+	await process_frame
+	var scroll = panel.scroll
+	if scroll.current_page != 3 or not panel.journal.visible or scroll.ability_cast.disabled:
+		return "K must open the Abilities page with a usable starter attack at the target."
+	drag_control(scroll.ability_buttons[1], bar.slots[2])
+	if sim.abilities.slotted[2] != -1:
+		return "A locked ability cannot be dragged onto the bar."
+	drag_control(scroll.ability_buttons[0], bar.slots[1])
+	if sim.abilities.slotted[0] != -1 or sim.abilities.slotted[1] != 0 or sim.abilities.casting >= 0:
+		return "Dragging an unlocked ability from the scroll must place its icon without casting or duplicating it."
+	var attack_tooltip: String = bar.slots[1].tooltip_text
+	if not attack_tooltip.begins_with(scroll.ability_buttons[0].tooltip_text) or not attack_tooltip.contains("Ци 22.0") or not attack_tooltip.contains("Дальность 8.0 м"):
+		return "The scroll and the slotted attack must show the same ability statistics on hover."
+	var point: Vector2 = sim.hero_point
+	sim.hero_point += Vector2(30, 0)
+	bar.refresh()
+	if not bar.slots[1].tooltip_text.contains("Подойди к учебной мишени"):
+		return "An unavailable slotted attack must explain why it cannot be cast."
+	click_control(bar.slots[1])
+	if sim.abilities.casting >= 0 or not sim.hero_notice.contains("Подойди к учебной мишени"):
+		return "Clicking an out-of-range ability must show the reason without casting."
+	sim.hero_point = point
+	var qi: float = hero.qi
+	var target_hp: float = sim.abilities.target_hp
+	click_control(bar.slots[1])
+	if sim.abilities.casting != 0 or panel.journal.visible or hero.qi != qi:
+		return "Clicking a slotted attack must close the scroll and begin preparation without spending qi."
+	detail.advance_hero(Vector2.RIGHT, 0.01)
+	sim.advance(1.0)
+	if hero.qi != qi or sim.abilities.target_hp != target_hp or hero.ability_progress(0) != 0.0:
+		return "Movement must cancel preparation before any qi, damage, or mastery is applied."
+	tap_key(KEY_1)
+	if sim.abilities.casting >= 0:
+		return "Pressing an empty slot's number must not cast or open a window."
+	tap_key(KEY_2)
+	if sim.abilities.casting != 0:
+		return "The 2 key must cast the ability in the second slot."
+	sim.advance(0.8)
+	if hero.qi >= qi or sim.abilities.target_hp >= target_hp or hero.ability_progress(0) <= 0.0:
+		return "Quick casting a starter attack must spend qi, hit the target, and train the ability."
+	var unguarded: float = hero.absorption()
+	hero.manual_levels[0] = 5
+	tap_key(KEY_K)
+	await process_frame
+	await process_frame
+	drag_control(scroll.ability_buttons[1], bar.slots[2])
+	drag_control(bar.slots[2], bar.slots[1])
+	if sim.abilities.slotted[1] != 1 or sim.abilities.slotted[2] != 0 or sim.abilities.casting >= 0:
+		return "Dragging between occupied slots must swap abilities without starting a cast."
+	var guard_tooltip: String = bar.slots[1].tooltip_text
+	if not guard_tooltip.contains("Мастерство · уровень 1") or not guard_tooltip.contains("+55 к поглощению · 4.0 с"):
+		return "Hovering over a slotted defense must show its mastery, mitigation and duration."
+	click_control(bar.slots[1])
+	sim.advance(0.4)
+	if sim.abilities.guard_bonus <= 0 or sim.abilities.effective_absorption(hero) <= unguarded or hero.ability_progress(1) <= 0.0:
+		return "Casting a defense must raise effective absorption and train that defense."
+	var before_reply: float = hero.qi
+	sim.advance(0.7)
+	var expected_loss := maxf(1.0, 180.0 - sim.abilities.effective_absorption(hero))
+	if not is_equal_approx(before_reply - hero.qi, expected_loss):
+		return "The target's return strike must go through the active guard before draining qi."
+	click_control(bar.slots[1], MOUSE_BUTTON_RIGHT)
+	if sim.abilities.slotted[1] != -1 or sim.abilities.slotted[2] != 0:
+		return "Right-clicking must clear only the clicked slot."
+	tap_key(KEY_K)
+	scroll.ability_buttons[1].pressed.emit()
+	var before: float = hero.ability_progress(1)
+	scroll.ability_meditate.pressed.emit()
+	sim.advance(10.0)
+	if not sim.hero_meditating or hero.ability_progress(1) <= before or hero.manual_progress[0] != 0.0:
+		return "Ability meditation from the scroll must train only that skill."
+	sim.stop_hero_meditation("")
+	sim.hero_point = Vector2(24672, 85661)
+	detail.replace_world(view.world_document)
+	if sim.hero_point != detail.hero_position:
+		return "Live terrain reload must preserve the visible hero's position as the origin of casts."
+	sim.hero = original_hero
+	sim.abilities = original_combat
+	detail.hero_position = original_point
+	detail.center = original_center
+	sim.hero_point = original_point
+	panel.close_all()
+	detail.rebuild()
+	return ""
+
+func click_control(control: Control, button := MOUSE_BUTTON_LEFT) -> void:
+	var point := control.get_global_rect().get_center()
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = button
+		event.position = point
+		event.global_position = point
+		event.pressed = down
+		if down:
+			event.button_mask = MOUSE_BUTTON_MASK_LEFT if button == MOUSE_BUTTON_LEFT else MOUSE_BUTTON_MASK_RIGHT
+		root.push_input(event, true)
+
+func drag_control(source: Control, target: Control) -> void:
+	var start := source.get_global_rect().get_center()
+	var finish := target.get_global_rect().get_center()
+	send_mouse_button(start, true)
+	var previous := start
+	for point in [start + Vector2(16, 0), finish]:
+		var motion := InputEventMouseMotion.new()
+		motion.position = point
+		motion.global_position = point
+		motion.relative = point - previous
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+		root.push_input(motion, true)
+		previous = point
+	send_mouse_button(finish, false)
 
 func check_background_simulation(view: Control) -> String:
 	var sim = view.simulation
@@ -301,19 +467,54 @@ func check_background_simulation(view: Control) -> String:
 	tap_key(KEY_E)
 	tap_key(KEY_2)
 	var panel = store.character_panel
-	if not panel.is_open(2):
+	if not panel.supplies.visible:
 		return "The alchemist must offer manuals and pills through conversation."
 	panel.offer_manuals[0].pressed.emit()
 	tap_key(KEY_B)
-	if not panel.is_open(1) or not panel.is_open(2) or sim.scrolls[1] != 1:
+	var scroll = panel.scroll
+	if scroll.current_page != 1 or not panel.supplies.visible or sim.scrolls[1] != 1:
 		return "Taking a manual from the alchemist must put it in the backpack."
-	panel.scroll_buttons[0].pressed.emit()
+	scroll.bag_action.pressed.emit()
 	if sim.scrolls[1] != 0 or hero.manual_levels[1] != 1:
 		return "The backpack must consume the scroll and teach the manual."
+	if scroll.current_page != 2 or not scroll.technique_title.text.contains("Ледяное основание"):
+		return "Learning a manual must open its entry on the Techniques page."
+	scroll.activate_technique.pressed.emit()
+	if hero.active_manual != 1:
+		return "Making a technique active must switch the manual used for meditation."
+	scroll.page_buttons[3].pressed.emit()
+	scroll.ability_buttons[3].pressed.emit()
+	if not scroll.ability_detail.text.contains("5") or not scroll.ability_title.text.contains("Ледяная завеса"):
+		return "A locked ability must show its name and the manual level that opens it."
+	hero.practice(6.0, 1.0)
+	scroll.refresh()
+	if hero.manual_levels[1] < 5 or not scroll.ability_detail.text.contains("Мастерство · уровень 1"):
+		return "Actual meditation must update which abilities are open."
+	scroll.ability_source.pressed.emit()
+	if scroll.current_page != 2 or not scroll.technique_title.text.contains("Ледяное основание"):
+		return "An ability must link to its source technique."
 	tap_key(KEY_C)
-	if not panel.is_open(0) or not panel.stats.text.contains(hero.title()):
+	if scroll.current_page != 0 or not scroll.rank_title.text.contains(hero.title()):
 		return "The character screen must show current simulation stats."
+	hero.rank = 10
+	hero.breakthrough = 100.0
+	hero.pills[0] = 2
+	hero.pills[1] = 1
+	tap_key(KEY_B)
+	if not scroll.slot_counts[0].visible or scroll.slot_counts[0].text != "×2":
+		return "An inventory stack must show its count directly on the slot."
+	scroll.bag_slots[1].pressed.emit()
+	if not scroll.bag_action.disabled:
+		return "The backpack must disable a pill for the wrong cultivation stage."
+	scroll.bag_slots[0].pressed.emit()
+	if scroll.bag_action.disabled:
+		return "The backpack must enable the correct pill when the hero is ready."
+	scroll.bag_action.pressed.emit()
+	if hero.pills[0] != 1 or hero.pills[1] != 1:
+		return "The backpack action must consume only the chosen breakthrough pill."
 	tap_key(KEY_ESCAPE)
+	if panel.journal.visible or not panel.supplies.visible:
+		return "Escape must close only the topmost window."
 	var walker = sim.residents.back()
 	var before_position: Vector2 = walker.point
 	view.close_terrain()
@@ -630,6 +831,34 @@ func check_sea_collision(view: Control) -> String:
 					return "The hero must stop before his feet enter the sea."
 				return ""
 	return "The fixture must include a walkable tile bordering water."
+
+func check_trackpad_zoom(detail, cursor: Vector2) -> String:
+	var original_level: int = detail.zoom_level
+	var offset: Vector2 = cursor - detail.area.get_rect().get_center()
+	var world_anchor: Vector2 = detail.center + offset / detail.display_tile()
+	trackpad_scroll(cursor, Vector2(0.0, -0.6))
+	trackpad_scroll(cursor, Vector2(2.0, -0.6))
+	if detail.zoom_level != original_level:
+		return "Small vertical deltas and horizontal trackpad scroll must not trigger a zoom step."
+	trackpad_scroll(cursor, Vector2(0.0, -0.6))
+	if detail.zoom_level != original_level + 1:
+		return "Vertical trackpad deltas must accumulate and zoom in."
+	var zoomed_anchor: Vector2 = detail.center + offset / detail.display_tile()
+	if world_anchor.distance_to(zoomed_anchor) > 0.02:
+		return "Trackpad zoom must keep the same world point under the cursor."
+	trackpad_scroll(cursor, Vector2(0.0, 1.1))
+	if detail.zoom_level != original_level:
+		return "Reversing the trackpad gesture must zoom out without the previous direction's remainder."
+	trackpad_scroll(Vector2(50, 45), Vector2(0.0, -2.0))
+	if detail.zoom_level != original_level:
+		return "Trackpad scroll outside the terrain viewport must not change its zoom."
+	return ""
+
+func trackpad_scroll(position: Vector2, delta: Vector2) -> void:
+	var gesture := InputEventPanGesture.new()
+	gesture.position = position
+	gesture.delta = delta
+	root.push_input(gesture, true)
 
 func scroll(position: Vector2, button: MouseButton) -> void:
 	var wheel := InputEventMouseButton.new()
