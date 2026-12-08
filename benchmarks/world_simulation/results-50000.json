@@ -1,0 +1,446 @@
+[
+  {
+    "camera": {
+      "checkpoints": 6,
+      "matching_checksums": true,
+      "sha256": "5e66adc8b374e358a1c8d1f6afcb86b7a00227d65ef61268e9f3f109973dd5bf",
+      "visible_a": 12000,
+      "visible_b": 0
+    },
+    "combat": {
+      "counters": {
+        "alive": 25000,
+        "hits": 563576,
+        "meditation_ticks": 0,
+        "moved": 0,
+        "paths": 0
+      },
+      "initial_path_queries": 0,
+      "timings": {
+        "max_ms": 65.009,
+        "median_ms": 32.869,
+        "over_50ms": 77,
+        "p95_ms": 56.83,
+        "timed_ticks": 300
+      }
+    },
+    "cpu": "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+    "engine": "4.6.1-stable (official)",
+    "everyday": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 853248,
+        "moved": 14944136,
+        "paths": 126465
+      },
+      "initial_path_queries": 50000,
+      "timings": {
+        "max_ms": 35.78,
+        "median_ms": 26.864,
+        "over_50ms": 0,
+        "p95_ms": 31.249,
+        "timed_ticks": 300
+      }
+    },
+    "mixed": {
+      "counters": {
+        "alive": 43750,
+        "hits": 140872,
+        "meditation_ticks": 639906,
+        "moved": 11207905,
+        "paths": 94966
+      },
+      "initial_path_queries": 37500,
+      "timings": {
+        "max_ms": 44.289,
+        "median_ms": 27.252,
+        "over_50ms": 0,
+        "p95_ms": 36.495,
+        "timed_ticks": 300
+      }
+    },
+    "mixed_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5254168,
+        "paths": 72735
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 58.352,
+        "median_ms": 51.038,
+        "over_50ms": 14,
+        "p95_ms": 56.404,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 58.352,
+        "median_ms": 23.906,
+        "over_50ms": 14,
+        "p95_ms": 51.522,
+        "timed_ticks": 130
+      }
+    },
+    "mixed_scaled_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5255979,
+        "paths": 145198
+      },
+      "forced_path_queries": 100000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 5000,
+      "spike_timings": {
+        "max_ms": 165.435,
+        "median_ms": 152.64,
+        "over_50ms": 20,
+        "p95_ms": 165.314,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 165.435,
+        "median_ms": 21.363,
+        "over_50ms": 20,
+        "p95_ms": 158.43,
+        "timed_ticks": 130
+      }
+    },
+    "population": 50000,
+    "route_burst": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 399983,
+        "moved": 7004931,
+        "paths": 91112
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 50000,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 51.539,
+        "median_ms": 48.248,
+        "over_50ms": 4,
+        "p95_ms": 51.426,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 51.539,
+        "median_ms": 22.025,
+        "over_50ms": 4,
+        "p95_ms": 48.927,
+        "timed_ticks": 130
+      }
+    },
+    "seed": 714235,
+    "sites": 500,
+    "ticks_per_second": 20,
+    "world_size_m": [
+      100000,
+      100000
+    ]
+  },
+  {
+    "camera": {
+      "checkpoints": 6,
+      "matching_checksums": true,
+      "sha256": "5e66adc8b374e358a1c8d1f6afcb86b7a00227d65ef61268e9f3f109973dd5bf",
+      "visible_a": 12000,
+      "visible_b": 0
+    },
+    "combat": {
+      "counters": {
+        "alive": 25000,
+        "hits": 563576,
+        "meditation_ticks": 0,
+        "moved": 0,
+        "paths": 0
+      },
+      "initial_path_queries": 0,
+      "timings": {
+        "max_ms": 60.742,
+        "median_ms": 33.389,
+        "over_50ms": 78,
+        "p95_ms": 57.835,
+        "timed_ticks": 300
+      }
+    },
+    "cpu": "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+    "engine": "4.6.1-stable (official)",
+    "everyday": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 853248,
+        "moved": 14944136,
+        "paths": 126465
+      },
+      "initial_path_queries": 50000,
+      "timings": {
+        "max_ms": 37.342,
+        "median_ms": 26.263,
+        "over_50ms": 0,
+        "p95_ms": 29.435,
+        "timed_ticks": 300
+      }
+    },
+    "mixed": {
+      "counters": {
+        "alive": 43750,
+        "hits": 140872,
+        "meditation_ticks": 639906,
+        "moved": 11207905,
+        "paths": 94966
+      },
+      "initial_path_queries": 37500,
+      "timings": {
+        "max_ms": 37.263,
+        "median_ms": 25.489,
+        "over_50ms": 0,
+        "p95_ms": 35.715,
+        "timed_ticks": 300
+      }
+    },
+    "mixed_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5254168,
+        "paths": 72735
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 56.53,
+        "median_ms": 50.145,
+        "over_50ms": 13,
+        "p95_ms": 56.368,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 56.53,
+        "median_ms": 22.969,
+        "over_50ms": 13,
+        "p95_ms": 50.792,
+        "timed_ticks": 130
+      }
+    },
+    "mixed_scaled_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5255979,
+        "paths": 145198
+      },
+      "forced_path_queries": 100000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 5000,
+      "spike_timings": {
+        "max_ms": 164.949,
+        "median_ms": 151.605,
+        "over_50ms": 20,
+        "p95_ms": 163.37,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 164.949,
+        "median_ms": 20.716,
+        "over_50ms": 20,
+        "p95_ms": 158.341,
+        "timed_ticks": 130
+      }
+    },
+    "population": 50000,
+    "route_burst": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 399983,
+        "moved": 7004931,
+        "paths": 91112
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 50000,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 50.831,
+        "median_ms": 47.901,
+        "over_50ms": 2,
+        "p95_ms": 50.605,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 50.831,
+        "median_ms": 20.784,
+        "over_50ms": 2,
+        "p95_ms": 48.985,
+        "timed_ticks": 130
+      }
+    },
+    "seed": 714235,
+    "sites": 500,
+    "ticks_per_second": 20,
+    "world_size_m": [
+      100000,
+      100000
+    ]
+  },
+  {
+    "camera": {
+      "checkpoints": 6,
+      "matching_checksums": true,
+      "sha256": "5e66adc8b374e358a1c8d1f6afcb86b7a00227d65ef61268e9f3f109973dd5bf",
+      "visible_a": 12000,
+      "visible_b": 0
+    },
+    "combat": {
+      "counters": {
+        "alive": 25000,
+        "hits": 563576,
+        "meditation_ticks": 0,
+        "moved": 0,
+        "paths": 0
+      },
+      "initial_path_queries": 0,
+      "timings": {
+        "max_ms": 74.996,
+        "median_ms": 32.941,
+        "over_50ms": 79,
+        "p95_ms": 57.549,
+        "timed_ticks": 300
+      }
+    },
+    "cpu": "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+    "engine": "4.6.1-stable (official)",
+    "everyday": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 853248,
+        "moved": 14944136,
+        "paths": 126465
+      },
+      "initial_path_queries": 50000,
+      "timings": {
+        "max_ms": 36.146,
+        "median_ms": 26.859,
+        "over_50ms": 0,
+        "p95_ms": 30.833,
+        "timed_ticks": 300
+      }
+    },
+    "mixed": {
+      "counters": {
+        "alive": 43750,
+        "hits": 140872,
+        "meditation_ticks": 639906,
+        "moved": 11207905,
+        "paths": 94966
+      },
+      "initial_path_queries": 37500,
+      "timings": {
+        "max_ms": 41.512,
+        "median_ms": 24.986,
+        "over_50ms": 0,
+        "p95_ms": 34.725,
+        "timed_ticks": 300
+      }
+    },
+    "mixed_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5254168,
+        "paths": 72735
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 57.188,
+        "median_ms": 48.839,
+        "over_50ms": 8,
+        "p95_ms": 55.814,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 57.188,
+        "median_ms": 22.122,
+        "over_50ms": 8,
+        "p95_ms": 50.309,
+        "timed_ticks": 130
+      }
+    },
+    "mixed_scaled_route_burst": {
+      "counters": {
+        "alive": 47697,
+        "hits": 95227,
+        "meditation_ticks": 299922,
+        "moved": 5255979,
+        "paths": 145198
+      },
+      "forced_path_queries": 100000,
+      "initial_path_queries": 37500,
+      "queries_per_spike": 5000,
+      "spike_timings": {
+        "max_ms": 197.366,
+        "median_ms": 156.057,
+        "over_50ms": 20,
+        "p95_ms": 184.569,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 197.366,
+        "median_ms": 20.925,
+        "over_50ms": 20,
+        "p95_ms": 162.761,
+        "timed_ticks": 130
+      }
+    },
+    "population": 50000,
+    "route_burst": {
+      "counters": {
+        "alive": 50000,
+        "hits": 0,
+        "meditation_ticks": 399983,
+        "moved": 7004931,
+        "paths": 91112
+      },
+      "forced_path_queries": 20000,
+      "initial_path_queries": 50000,
+      "queries_per_spike": 1000,
+      "spike_timings": {
+        "max_ms": 60.519,
+        "median_ms": 49.505,
+        "over_50ms": 9,
+        "p95_ms": 57.673,
+        "timed_ticks": 20
+      },
+      "timings": {
+        "max_ms": 60.519,
+        "median_ms": 22.611,
+        "over_50ms": 9,
+        "p95_ms": 52.773,
+        "timed_ticks": 130
+      }
+    },
+    "seed": 714235,
+    "sites": 500,
+    "ticks_per_second": 20,
+    "world_size_m": [
+      100000,
+      100000
+    ]
+  }
+]
