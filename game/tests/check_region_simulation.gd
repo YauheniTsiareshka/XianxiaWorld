@@ -66,11 +66,13 @@ func _initialize() -> void:
 			return
 	var combat_world := Sim.new()
 	combat_world.load_map(world)
+	var band_world := Sim.new()
+	band_world.load_map(world)
 	var breakthrough_world := Sim.new()
 	breakthrough_world.load_map(world)
 	var loot_world := Sim.new()
 	loot_world.load_map(world)
-	for failure in [outdoor_combat(combat_world), cultivation_inspection(), breakthrough_effects(breakthrough_world), resident_ground_loot(loot_world)]:
+	for failure in [outdoor_combat(combat_world), bandit_ambush_and_cultivation(band_world), cultivation_inspection(), breakthrough_effects(breakthrough_world), resident_ground_loot(loot_world)]:
 		if not failure.is_empty():
 			printerr("FAIL: ", failure)
 			quit(1)
@@ -648,6 +650,54 @@ func black_crane_layout(model: Sim) -> String:
 	old.erase("black_crane_layout")
 	if not model.restore_state(old) or model.town.building_at(model.society.office_holder(1, &"lord").point, 0.0) != town.BLACK_LORD_HOUSE:
 		return "An existing save must relocate the Black Crane lord to his new building."
+	return ""
+
+func bandit_ambush_and_cultivation(model: Sim) -> String:
+	var society := model.society
+	society.now = Sim.SECONDS_PER_DAY * 0.5
+	var camp := Vector2(24702, 85475)
+	var merchant := society.new_traveler(camp + Vector2.UP * 1.5)
+	merchant.task = &"merchant"
+	society.add_person(merchant)
+	var band := {"name": "Тестовая засада", "camp": camp, "members": [], "raid_city": -1, "last_raid": -Sim.SECONDS_PER_DAY, "split_rule": 0}
+	society.bands.append(band)
+	for offset: Vector2 in [Vector2.ZERO, Vector2.LEFT]:
+		var bandit := society.new_traveler(camp + offset)
+		society.add_person(bandit)
+		society.add_bandit(bandit, band)
+	var health := merchant.health()
+	society.act_for_bands()
+	if merchant.health() != health:
+		return "Two bandits must wait for a third before ambushing a merchant."
+	var third := society.new_traveler(camp + Vector2.RIGHT)
+	society.add_person(third)
+	society.add_bandit(third, band)
+	third.mortal_health = 1.0
+	society.act_for_bands()
+	if merchant.health() != health:
+		return "A critically wounded bandit must not count as a third attacker."
+	third.mortal_health = TownResident.MORTAL_MAX_HP
+	merchant.cultivation = Cultivation.new(25)
+	var qi := merchant.cultivation.qi
+	society.act_for_bands()
+	if merchant.cultivation.qi != qi:
+		return "Three ordinary bandits must still avoid a vastly stronger cultivator."
+	merchant.cultivation = null
+	society.act_for_bands()
+	if merchant.health() >= health - 10.0:
+		return "Three ready bandits must ambush the same merchant together."
+	merchant.task = &"idle"
+	third.scrolls[0] = 1
+	model.elapsed = Sim.SECONDS_PER_DAY * 0.96
+	society.now = model.elapsed
+	society.act_for_bands()
+	if third.scrolls[0] != 0 or third.cultivation == null or not third.meditating:
+		return "A bandit at camp must study a looted manual and meditate at night."
+	third.cultivation.qi = 1.0
+	var progress := third.cultivation.manual_progress[0]
+	model.advance(1.0)
+	if third.cultivation.qi <= 1.0 or third.cultivation.manual_progress[0] <= progress:
+		return "Meditation at the camp must restore qi and advance the bandit's manual."
 	return ""
 
 func outdoor_combat(model: Sim) -> String:

@@ -49,6 +49,11 @@ const SOUTH_GATE_APPROACH_DEPTH := 16.0
 const SOUTH_GATE_APPROACH_HALF_WIDTH := 8.0
 const PURSUIT_REPATH_DISTANCE := 3.0
 const BANDIT_REACH := 2.7
+const BANDIT_AMBUSH_SIZE := 3
+const BANDIT_RAID_SIZE := 8
+const BANDIT_SUPPORT_RADIUS := 16.0
+const BANDIT_CAMP_RADIUS := 6.0
+const BANDIT_ADVANTAGE := 1.35
 const RAID_APPROACH_RADIUS := 20.0
 const GUARD_WATCH_RADIUS := 12.0
 const GUARD_RESPONSE_SPEED := 1.5
@@ -2159,38 +2164,134 @@ func act_for_bands() -> void:
 	for band in bands:
 		band.members = band.members.filter(func(person: Resident) -> bool: return person.alive)
 		if band.members.is_empty():
+			band.raid_city = -1
 			continue
-		if band.raid_city < 0 and band.members.size() >= 8 and now - band.last_raid >= 2.0 * DAY:
+		if band.raid_city < 0 and band.members.size() >= BANDIT_RAID_SIZE and now - band.last_raid >= 2.0 * DAY:
 			var city := 0 if band.camp.distance_to(town.portals[0]) < band.camp.distance_to(town.portals[1]) else 1
 			if can_raid(band.members, city):
 				band.raid_city = city
 				band.last_raid = now
 		var city: int = band.raid_city
+		if city < 0:
+			act_for_ambush(band, player)
+			continue
 		for person: Resident in band.members:
-			if not person.alive or person.rival != null:
+			if not person.alive or person.rival != null or (person.cultivation != null and person.cultivation.breaking_through()):
 				continue
-			if city >= 0:
-				act_for_raider(person, band, player)
+			if not bandit_ready(person):
+				person.task = &"outlaw"
+				stay_at_bandit_camp(person, band.camp, false)
 				continue
-			var target := closest_person(person.point, 38.0, func(candidate: Resident) -> bool:
-				return candidate.faction != person.faction and (candidate.task == &"merchant" or (candidate.cultivation != null and town.city_at(candidate.point) < 0)))
-			if target == null and person.path.is_empty() and person.point.distance_to(band.camp) > 6.0:
-				route_to(person, band.camp, -1)
-			var attacking_hero := false
-			if player.alive and player.cultivates and town.city_at(player.point) < 0:
-				var separation := person.point.distance_to(player.point)
-				if separation <= npc_attack_reach(person, BANDIT_REACH) and bandit_strike_clear(person.point, player.point):
-					attacking_hero = true
-					hero_hit.call(person, person.strength() * 0.30, BANDIT_REACH)
-				elif target == null and separation < 20.0:
-					pursue(person, player.point)
-			if target != null and not attacking_hero and person.strike_at <= now:
-				attack_person(person, target, band)
-		if city >= 0 and now - band.last_raid > 2.0 * DAY:
+			person.meditating = false
+			act_for_raider(person, band, player)
+		if now - band.last_raid > 2.0 * DAY:
 			band.raid_city = -1
 			for person: Resident in band.members:
 				person.task = &"outlaw"
 				route_to(person, band.camp, -1)
+
+func act_for_ambush(band: Dictionary, player: Dictionary) -> void:
+	var hour := fposmod(now, DAY) * 24.0 / DAY
+	var night := hour >= 21.0 or hour < 5.0
+	var party: Array[Resident] = []
+	var target: Resident
+	var target_point := Vector2.INF
+	if not night and band.members.size() >= BANDIT_AMBUSH_SIZE:
+		var camp: Vector2 = band.camp
+		if player.alive and player.cultivates and camp.distance_squared_to(player.point) < 38.0 * 38.0 and town.city_at(player.point) < 0:
+			party = ambush_party(band.members, player.point, player.get("combat_strength", 18.0), 1)
+			if not party.is_empty():
+				target_point = player.point
+		if party.is_empty():
+			target = closest_person(camp, 38.0, func(candidate: Resident) -> bool:
+				return candidate.faction != band.name and town.city_at(candidate.point) < 0 \
+					and (candidate.task == &"merchant" or candidate.cultivation != null) \
+					and not ambush_against(band.members, candidate).is_empty())
+			if target != null:
+				target_point = target.point
+				party = ambush_against(band.members, target)
+	for person: Resident in band.members:
+		if not person.alive or person.rival != null or (person.cultivation != null and person.cultivation.breaking_through()):
+			continue
+		if person not in party:
+			stay_at_bandit_camp(person, band.camp, night)
+			continue
+		person.meditating = false
+		if person.strike_at > now:
+			continue
+		person.activity = "Идёт на засаду с шайкой"
+		if target != null:
+			if target.alive:
+				attack_person(person, target, band)
+		elif person.point.distance_to(target_point) <= npc_attack_reach(person, BANDIT_REACH):
+			person.path.clear()
+			person.activity = "Ведёт бой"
+			hero_hit.call(person, person.strength() * 0.30, BANDIT_REACH)
+		else:
+			pursue(person, target_point)
+
+func ambush_against(members: Array, target: Resident) -> Array[Resident]:
+	var opponents := 1
+	var strength := combat_strength(target.strength(), target.cultivation, target.health())
+	if not target.faction.is_empty():
+		for ally in nearby_bodies(target.point, Vector2.ONE * 5.0, target):
+			if ally.alive and ally.faction == target.faction and ally.point.distance_squared_to(target.point) < 25.0:
+				opponents += 1
+				strength += combat_strength(ally.strength(), ally.cultivation, ally.health())
+	return ambush_party(members, target.point, strength, opponents)
+
+func ambush_party(members: Array, point: Vector2, strength: float, opponents: int) -> Array[Resident]:
+	var party: Array[Resident] = []
+	var force := 0.0
+	for person: Resident in members:
+		if person.point.distance_squared_to(point) > BANDIT_SUPPORT_RADIUS * BANDIT_SUPPORT_RADIUS \
+				or not bandit_ready(person) or not bandit_strike_clear(person.point, point):
+			continue
+		party.append(person)
+		force += combat_strength(person.strength(), person.cultivation, person.health())
+	if party.size() < opponents * BANDIT_AMBUSH_SIZE or force < strength * BANDIT_ADVANTAGE:
+		party.clear()
+	return party
+
+func bandit_ready(person: Resident) -> bool:
+	if not person.alive or person.rival != null:
+		return false
+	var cultivation := person.cultivation
+	if cultivation == null:
+		return person.health() >= 0.35 * Resident.MORTAL_MAX_HP
+	return not cultivation.breaking_through() and cultivation.hp >= 0.35 * cultivation.max_hp() \
+		and cultivation.qi >= 0.25 * cultivation.max_qi()
+
+static func combat_strength(attack: float, cultivation: Cultivation, hp: float) -> float:
+	var capacity := float(Resident.MORTAL_MAX_HP)
+	if cultivation != null:
+		hp += cultivation.qi
+		capacity = cultivation.max_hp() + cultivation.max_qi()
+	return attack * clampf(hp / capacity, 0.0, 1.0)
+
+func stay_at_bandit_camp(person: Resident, camp: Vector2, night: bool) -> void:
+	if person.strike_at > now:
+		return
+	if person.point.distance_squared_to(camp) > BANDIT_CAMP_RADIUS * BANDIT_CAMP_RADIUS:
+		person.activity = "Возвращается в лагерь"
+		pursue(person, camp)
+		return
+	person.path.clear()
+	person.path_index = 0
+	person.moving = false
+	person.meditating = false
+	if now - maxf(person.hurt_at, person.strike_at) < 2.0:
+		return
+	if person.cultivation == null:
+		for index in person.scrolls.size():
+			if person.scrolls[index] > 0:
+				person.scrolls[index] -= 1
+				person.begin_cultivation(index)
+				event_recorded.emit("%s — изучил добытый мануал «%s»." % [person.person_name, person.cultivation.technique_name()])
+				break
+	var cultivation := person.cultivation
+	person.meditating = cultivation != null and (night or cultivation.qi < 0.5 * cultivation.max_qi())
+	person.activity = "Культивирует в лагере" if person.meditating else "Высматривает путников на дороге"
 
 func act_for_raider(person: Resident, band: Dictionary, player: Dictionary) -> void:
 	var city: int = band.raid_city
@@ -2257,8 +2358,13 @@ func pursue(person: Resident, target: Vector2) -> void:
 
 func can_raid(members: Array, city: int) -> bool:
 	var force := 0.0
+	var ready := 0
 	for person: Resident in members:
-		force += person.strength()
+		if bandit_ready(person):
+			ready += 1
+			force += combat_strength(person.strength(), person.cultivation, person.health())
+	if ready < BANDIT_RAID_SIZE:
+		return false
 	var defense := 54.0
 	for person in living:
 		if person.paid_guard and person.home_city == city:
@@ -2331,6 +2437,7 @@ func fight_rival(person: Resident) -> void:
 	if not rival.alive:
 		person.rival = null
 		return
+	person.meditating = false
 	var reach := 2.5
 	if person.point.distance_to(rival.point) > npc_attack_reach(person, reach) or not bandit_strike_clear(person.point, rival.point):
 		route_to(person, rival.point, -1)

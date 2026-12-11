@@ -1138,7 +1138,8 @@ func queue_guard_counterattack(source: Vector2, damage: float, guard: TownReside
 			society.show_strike(guard, source, guard.point.distance_to(source) > 2.7)
 
 func combat_status() -> Dictionary:
-	return {"point": hero_point, "alive": hero.hp > 0.0, "cultivates": hero.active_manual >= 0}
+	return {"point": hero_point, "alive": hero.hp > 0.0, "cultivates": hero.active_manual >= 0,
+		"combat_strength": Society.combat_strength(hero.attack(), hero, hero.hp)}
 
 func receive_region_hit(damage: float, source: Vector2, from_animals := false, nonlethal := false, attacker := "") -> void:
 	if hero.hp <= 0.0:
