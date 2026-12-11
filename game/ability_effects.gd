@@ -9,7 +9,7 @@ const TINTS := [Color("89e0ad"), Color("94d9ff"), Color("69dedc")]
 const WAVE_TINT := Color("71eacb")
 const ORB_TINT := Color("62cddd")
 const ICE_FLIGHT_TIME := 0.40
-const DUEL_CHARGE_SECONDS := Simulation.STRIKE_WINDUP * 0.40
+const NPC_TRAVEL_EFFECTS := [&"npc_cast", &"npc_projectile", &"npc_teleport"]
 
 var simulation: Simulation
 var origin := Vector2.ZERO
@@ -25,29 +25,24 @@ func _draw() -> void:
 	if show_target:
 		draw_target(HeroAbilities.TARGET_POINT - origin, combat)
 	for shot in combat.projectiles:
+		var point := shot.position() - origin
+		var traveled := (shot.duration - shot.remaining) * shot.speed
 		if shot.kind == HeroAbilities.ProjectileKind.BASIC_ATTACK:
-			draw_orb(shot)
+			draw_orb(point, shot.direction, traveled, shot.remaining)
 		elif shot.kind == HeroAbilities.ProjectileKind.WATER_WAVE:
-			draw_water_wave(shot.position() - origin, shot.direction, (shot.duration - shot.remaining) * shot.speed, minf(1.0, shot.remaining * 12.0))
+			draw_water_wave(point, shot.direction, traveled, minf(1.0, shot.remaining * 12.0))
 		else:
-			draw_wave(shot.position() - origin, shot.direction, 1.0 - shot.remaining / shot.duration, minf(1.0, shot.remaining * 12.0))
+			draw_wave(point, shot.direction, 1.0 - shot.remaining / shot.duration, minf(1.0, shot.remaining * 12.0))
 	if combat.wave_burst_remaining > 0.0:
-		var point := combat.wave_burst_point - origin
-		var fade := combat.wave_burst_remaining / HeroAbilities.WAVE_BURST_DURATION
-		if combat.wave_burst_ability == Cultivation.WATER_ATTACK:
-			draw_ripples(point, fade, 1.08)
-		else:
-			draw_wave_burst(point, fade)
+		draw_spell_impact(combat.wave_burst_point - origin, combat.wave_burst_ability, combat.wave_burst_remaining / HeroAbilities.WAVE_BURST_DURATION)
 	if combat.teleport_remaining > 0.0:
-		draw_teleport(combat)
+		draw_teleport(combat.teleport_from - origin, combat.teleport_to - origin, combat.teleport_ability,
+			combat.teleport_remaining / HeroAbilities.TELEPORT_DURATION)
 	if combat.basic_impact_remaining > 0.0:
-		var fade := combat.basic_impact_remaining / HeroAbilities.BASIC_IMPACT_DURATION
-		var point := combat.basic_impact_point - origin
-		draw_circle(point, lerpf(0.20, 0.53, 1.0 - fade), Color(ORB_TINT, fade * 0.85), false, 0.065, true)
-		draw_circle(point, 0.22 * fade, Color("d4fbff", fade * 0.9), true, -1.0, true)
+		draw_spell_impact(combat.basic_impact_point - origin, -1, combat.basic_impact_remaining / HeroAbilities.BASIC_IMPACT_DURATION)
 	var ice_target := combat.ice_target - origin
 	if combat.ice_impact_remaining > 0.0:
-		draw_ice_impact(ice_target, combat.ice_impact_remaining / HeroAbilities.ICE_IMPACT_DURATION)
+		draw_spell_impact(ice_target, HeroAbilities.ICE_NEEDLE, combat.ice_impact_remaining / HeroAbilities.ICE_IMPACT_DURATION)
 	if combat.beam_remaining > 0.0:
 		var from := combat.beam_from - origin - Vector2(0.0, 0.9)
 		var to := combat.beam_to - origin - Vector2(0.0, 0.9)
@@ -60,19 +55,9 @@ func _draw() -> void:
 	if aim_ability >= 0 and aim_direction != Vector2.ZERO:
 		draw_aim(hero)
 	if combat.guard_remaining > 0.0:
-		var tint: Color = TINTS[Cultivation.ability_manual(combat.guard_ability)]
-		draw_circle(hero - Vector2(0.0, 0.83), 0.97, Color(tint, 0.14), true, -1.0, true)
-		draw_arc(hero - Vector2(0.0, 0.83), 0.97, 0.0, TAU, 28, Color(tint, 0.82), 0.065, true)
-		if combat.guard_ability == Cultivation.WATER_DEFENCE:
-			draw_ripples(hero, 1.0 - fposmod(combat.guard_remaining * 1.6, 1.0), 1.1)
+		draw_guard(hero, combat.guard_ability, combat.guard_remaining)
 	if combat.casting >= 0:
-		var tint: Color = TINTS[Cultivation.ability_manual(combat.casting)]
-		var preparation := simulation.hero.ability_prepare_time(combat.casting)
-		var fraction := clampf(1.0 - combat.cast_remaining / preparation, 0.0, 1.0)
-		if combat.casting == HeroAbilities.ICE_NEEDLE:
-			var flight := minf(ICE_FLIGHT_TIME, preparation * 0.8)
-			draw_ice_volley(hero + HeroAbilities.PROJECTILE_OFFSET, ice_target, 1.0 - combat.cast_remaining / flight)
-		draw_cast_bar(hero, fraction, tint)
+		draw_cast(hero, ice_target, combat.casting, simulation.hero.ability_prepare_time(combat.casting), combat.cast_remaining)
 	if simulation.hero.breaking_through():
 		draw_breakthrough_charge(hero, simulation.hero)
 	for resident in visible_residents:
@@ -134,8 +119,19 @@ func draw_region_combat() -> void:
 	for cue in simulation.combat_visuals:
 		var from: Vector2 = cue.from - origin
 		var to: Vector2 = cue.to - origin
+		if cue.kind == &"npc_guard":
+			var actor = cue.get("actor")
+			if actor is TownResident:
+				if not actor.alive:
+					continue
+				to = actor.point - origin
+			from = to
 		if not visible.has_point(to) and not visible.has_point(from):
-			continue
+			if cue.kind not in NPC_TRAVEL_EFFECTS or not from.is_finite() or not to.is_finite():
+				continue
+			var span := Rect2(from.min(to), (to - from).abs()).grow(1.0)
+			if not span.intersects(visible):
+				continue
 		var age := simulation.elapsed - float(cue.at)
 		match cue.kind:
 			&"breakthrough_success", &"breakthrough_failed":
@@ -146,22 +142,8 @@ func draw_region_combat() -> void:
 					var tint := Color("f6a66f")
 					draw_arc(from, 0.46, -PI * 0.5, TAU * charge - PI * 0.5, 24, tint, 0.073, true)
 					draw_line(from, from.move_toward(to, 0.94), Color(tint, charge * 0.72), 0.10, true)
-			&"duel_cast":
-				if simulation.duel_opponent != null and age < Simulation.STRIKE_WINDUP:
-					draw_duel_cast(from, simulation.hero_point - origin, int(cue.amount), age)
-			&"duel_impact":
-				var ability := int(cue.amount)
-				var duration := HeroAbilities.ICE_IMPACT_DURATION if ability == Cultivation.ICE_NEEDLE else HeroAbilities.WAVE_BURST_DURATION
-				var fade := 1.0 - age / duration
-				if fade > 0.0:
-					var point := to + HeroAbilities.TARGET_OFFSET
-					match ability:
-						HeroAbilities.QI_WAVE:
-							draw_wave_burst(point, fade)
-						Cultivation.ICE_NEEDLE:
-							draw_ice_impact(point, fade)
-						Cultivation.WATER_ATTACK:
-							draw_ripples(point, fade, 1.08)
+			&"npc_cast", &"npc_projectile", &"npc_impact", &"npc_guard", &"npc_teleport":
+				draw_npc_cue(cue.kind, int(cue.amount), from, to, age, float(cue.get("duration", 0.0)))
 			&"slash", &"pulse":
 				var alpha := maxf(0.0, 1.0 - age / 0.23)
 				if alpha <= 0.0:
@@ -179,22 +161,83 @@ func draw_region_combat() -> void:
 				var player: bool = cue.kind == &"hero_impact" or cue.kind == &"hero_qi_impact"
 				draw_damage(to, float(cue.amount), age, player, qi)
 
-func draw_duel_cast(from: Vector2, to: Vector2, ability: int, age: float) -> void:
-	if age < DUEL_CHARGE_SECONDS:
-		draw_cast_bar(from, age / DUEL_CHARGE_SECONDS, TINTS[Cultivation.ability_manual(ability)])
+func draw_npc_cue(kind: StringName, ability: int, from: Vector2, to: Vector2, age: float, duration: float) -> void:
+	if age < 0.0 or ability < -1 or ability >= Cultivation.ABILITY_LAYOUT.size():
 		return
-	var start := from + HeroAbilities.PROJECTILE_OFFSET
 	var target := to + HeroAbilities.TARGET_OFFSET
-	var progress := clampf((age - DUEL_CHARGE_SECONDS) / (Simulation.STRIKE_WINDUP - DUEL_CHARGE_SECONDS), 0.0, 1.0)
+	match kind:
+		&"npc_cast":
+			if ability < 0:
+				return
+			var preparation := duration if duration > 0.0 else float(Cultivation.ability_definition(ability).get("prepare", Simulation.STRIKE_WINDUP))
+			if age < preparation:
+				draw_cast(from, target, ability, preparation, preparation - age)
+		&"npc_projectile":
+			draw_npc_projectile(from, target, ability, age, duration)
+		&"npc_impact":
+			var lifetime := duration if duration > 0.0 else spell_impact_duration(ability)
+			if age < lifetime:
+				draw_spell_impact(target, ability, 1.0 - age / lifetime)
+		&"npc_guard":
+			var lifetime := duration if duration > 0.0 else 4.0
+			if ability >= 0 and age < lifetime:
+				draw_guard(to, ability, lifetime - age)
+		&"npc_teleport":
+			var lifetime := duration if duration > 0.0 else HeroAbilities.TELEPORT_DURATION
+			if ability >= 0 and age < lifetime:
+				draw_teleport(from, to, ability, 1.0 - age / lifetime)
+
+func draw_npc_projectile(from: Vector2, target: Vector2, ability: int, age: float, duration: float) -> void:
+	var start := from + HeroAbilities.PROJECTILE_OFFSET
+	var length := start.distance_to(target)
+	var speed := HeroAbilities.BASIC_ATTACK_SPEED if ability == -1 else HeroAbilities.WAVE_SPEED
+	var lifetime := duration if duration > 0.0 else length / speed
+	if age >= lifetime:
+		return
+	var progress := age / lifetime
 	var point := start.lerp(target, progress)
 	var direction := start.direction_to(target)
+	var remaining := lifetime - age
 	match ability:
+		-1:
+			draw_orb(point, direction, length * progress, remaining)
 		HeroAbilities.QI_WAVE:
-			draw_wave(point, direction, progress, 1.0)
-		Cultivation.ICE_NEEDLE:
-			draw_ice_volley(start, target, progress)
+			draw_wave(point, direction, progress, minf(1.0, remaining * 12.0))
 		Cultivation.WATER_ATTACK:
-			draw_water_wave(point, direction, start.distance_to(point), 1.0)
+			draw_water_wave(point, direction, length * progress, minf(1.0, remaining * 12.0))
+
+static func spell_impact_duration(ability: int) -> float:
+	match ability:
+		-1: return HeroAbilities.BASIC_IMPACT_DURATION
+		Cultivation.ICE_NEEDLE: return HeroAbilities.ICE_IMPACT_DURATION
+	return HeroAbilities.WAVE_BURST_DURATION
+
+func draw_spell_impact(point: Vector2, ability: int, fade: float) -> void:
+	match ability:
+		-1:
+			draw_circle(point, lerpf(0.20, 0.53, 1.0 - fade), Color(ORB_TINT, fade * 0.85), false, 0.065, true)
+			draw_circle(point, 0.22 * fade, Color("d4fbff", fade * 0.9), true, -1.0, true)
+		HeroAbilities.QI_WAVE:
+			draw_wave_burst(point, fade)
+		Cultivation.ICE_NEEDLE:
+			draw_ice_impact(point, fade)
+		Cultivation.WATER_ATTACK:
+			draw_ripples(point, fade, 1.08)
+
+func draw_guard(feet: Vector2, ability: int, remaining: float) -> void:
+	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
+	var center := feet - Vector2(0.0, 0.83)
+	draw_circle(center, 0.97, Color(tint, 0.14), true, -1.0, true)
+	draw_arc(center, 0.97, 0.0, TAU, 28, Color(tint, 0.82), 0.065, true)
+	if ability == Cultivation.WATER_DEFENCE:
+		draw_ripples(feet, 1.0 - fposmod(remaining * 1.6, 1.0), 1.1)
+
+func draw_cast(feet: Vector2, target: Vector2, ability: int, preparation: float, remaining: float) -> void:
+	if ability == HeroAbilities.ICE_NEEDLE:
+		var flight := minf(ICE_FLIGHT_TIME, preparation * 0.8)
+		draw_ice_volley(feet + HeroAbilities.PROJECTILE_OFFSET, target, 1.0 - remaining / flight)
+	var progress := clampf(1.0 - remaining / preparation, 0.0, 1.0)
+	draw_cast_bar(feet, progress, TINTS[Cultivation.ability_manual(ability)])
 
 func draw_damage(feet: Vector2, amount: float, age: float, player: bool, qi: bool) -> void:
 	var flash := maxf(0.0, 1.0 - age / 0.22)
@@ -226,18 +269,15 @@ func draw_aim(feet: Vector2) -> void:
 		for side in [-1, 1]:
 			draw_line(end, end - aim_direction.rotated(side * 0.54) * 0.55, tint, 0.08, true)
 
-func draw_teleport(combat: HeroAbilities) -> void:
-	var departure := combat.teleport_from - origin
-	var arrival := combat.teleport_to - origin
-	var fade := combat.teleport_remaining / HeroAbilities.TELEPORT_DURATION
-	var tint: Color = TINTS[Cultivation.ability_manual(combat.teleport_ability)]
+func draw_teleport(departure: Vector2, arrival: Vector2, ability: int, fade: float) -> void:
+	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
 	draw_line(departure, arrival, Color(tint, fade * fade * 0.48), 0.055, true)
-	if combat.teleport_ability == Cultivation.ICE_MOVEMENT:
+	if ability == Cultivation.ICE_MOVEMENT:
 		draw_ice_impact(departure, fade)
 		draw_ice_impact(arrival, fade)
 	else:
 		draw_ripples(departure, fade, 1.04)
-		draw_ripples(arrival, fade, 1.34 if combat.teleport_ability == Cultivation.WATER_ESCAPE else 1.04)
+		draw_ripples(arrival, fade, 1.34 if ability == Cultivation.WATER_ESCAPE else 1.04)
 
 func draw_ripples(point: Vector2, fade: float, size: float) -> void:
 	var tint: Color = TINTS[2]
@@ -277,18 +317,16 @@ func draw_cast_bar(feet: Vector2, progress: float, tint: Color) -> void:
 		draw_rect(Rect2(track.position, Vector2(filled, 1.0)), tint.lightened(0.17))
 	draw_set_transform(Vector2.ZERO)
 
-func draw_orb(shot: HeroAbilities.Projectile) -> void:
-	var point := shot.position() - origin
-	var faded := minf(1.0, shot.remaining * 25.0)
-	var traveled := (shot.duration - shot.remaining) * shot.speed
+func draw_orb(point: Vector2, direction: Vector2, traveled: float, remaining: float) -> void:
+	var faded := minf(1.0, remaining * 25.0)
 	for index in range(1, 4):
 		var distance := index * 0.25
 		if distance < traveled:
-			var tail := point - shot.direction * distance
+			var tail := point - direction * distance
 			draw_circle(tail, 0.16 / sqrt(index), Color(ORB_TINT, faded * 0.35 / index), true, -1.0, true)
 	draw_circle(point, 0.37, Color(ORB_TINT, faded * 0.22), true, -1.0, true)
 	draw_circle(point, 0.23, Color(ORB_TINT, faded), true, -1.0, true)
-	draw_circle(point + shot.direction * 0.06, 0.13, Color("e4fcff", faded), true, -1.0, true)
+	draw_circle(point + direction * 0.06, 0.13, Color("e4fcff", faded), true, -1.0, true)
 
 func draw_wave(point: Vector2, forward: Vector2, progress: float, opacity: float) -> void:
 	var side := forward.orthogonal()

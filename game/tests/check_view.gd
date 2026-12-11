@@ -95,8 +95,11 @@ func run() -> void:
 			buildings += 1
 		if child.is_in_group("travel_gates") and child is Sprite2D and child.texture != null:
 			travel_gates += 1
-	if buildings != 14 or trees < 100:
+	if buildings != 14 or trees < 1900:
 		fail("The scene must provide both towns, two pagodas and the expanded forest.")
+		return
+	if startup.town.trees.any(func(tree): return startup.terrain.river_at(tree.foot, 1.35)):
+		fail("The expanded forest must leave both channels and their banks clear.")
 		return
 	if travel_gates != 2 or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
 		fail("Both portals, human remains and animal dens must load their new sprites.")
@@ -113,14 +116,24 @@ func run() -> void:
 	for item: Dictionary in scroll.bag_items:
 		if item.kind == "beast_material" and item.icon != null:
 			material_icons[item.icon.get_image().get_data()] = true
-	if material_icons.size() != 5 or scroll.bag_slots.size() < scroll.bag_items.size():
-		fail("The backpack must have room and distinct icons for all five beast materials.")
+	if material_icons.size() != 7 or scroll.bag_slots.size() < scroll.bag_items.size():
+		fail("The backpack must have room and distinct icons for all seven beast materials.")
 		return
-	for kind in ["wolf", "bear"]:
+	for kind in ["wolf", "bear", "fox"]:
 		var directions: Array = startup.wildlife_sprites.frames.get(kind, [])
-		if directions.size() != 3 or directions.any(func(sheet: Array) -> bool: return sheet.size() != 12):
-			fail("Both animals must load all twelve poses in each atlas direction.")
+		if directions.size() != 3 or directions.any(func(sheet: Array) -> bool: return sheet.size() != 12) or startup.field_markers.beast_remains.get(kind) == null:
+			fail("All three animals must load twelve poses in each direction and have a fallen sprite.")
 			return
+	var animals = startup.simulation.wildlife
+	var fox_leaders: Array = animals.markers(Rect2(0, 0, 100000, 100000)).filter(
+		func(entry: Dictionary) -> bool: return entry.type == "fox" and entry.get("is_leader", false))
+	if fox_leaders.size() != 2:
+		fail("Both fox dens must have a living leader available for inspection.")
+		return
+	var inspection: Dictionary = startup.beast_inspection(animals.visible_beast(fox_leaders[0].id))
+	if inspection.type != "fox" or inspection.label != "Лисица · Вожак" or inspection.rank != 11:
+		fail("The inspection panel must identify the founding fox as the pack leader.")
+		return
 	var port_region := Terrain.points_in_meters(view.world_document.regions[16].polygon)
 	for building in startup.town.buildings:
 		var footprint: Rect2 = building.footprint
@@ -772,11 +785,12 @@ func check_background_simulation(view: Control) -> String:
 	if store.ground.get_cell_atlas_coords(white_paving).y < TileArt.TEXTURE_PERIOD:
 		return "The walkway to the White Crane trader must use the lighter stone."
 	sim.beast_materials[BeastLoot.Item.WOLF_HIDE] = 1
+	sim.beast_materials[BeastLoot.Item.FOX_HIDE] = 1
 	var wallet: int = sim.silver
 	tap_key(KEY_E)
 	tap_key(KEY_2)
 	var panel = store.character_panel
-	if not panel.trading_post.visible or panel.trade_buttons.size() != 4:
+	if not panel.trading_post.visible or panel.trade_buttons.size() != 6:
 		return "The trading post keeper must open the list of hunting materials from conversation."
 	var hide_button: Button = panel.trade_buttons[BeastLoot.Item.WOLF_HIDE]
 	if hide_button.disabled or not hide_button.text.contains("40"):
@@ -784,6 +798,12 @@ func check_background_simulation(view: Control) -> String:
 	hide_button.pressed.emit()
 	if not hide_button.disabled or sim.silver != wallet + 40 or sim.beast_materials[BeastLoot.Item.WOLF_HIDE] != 0:
 		return "A sale through the trading post must refresh both the wallet and the available count."
+	var fox_hide_button: Button = panel.trade_buttons[BeastLoot.Item.FOX_HIDE]
+	if fox_hide_button.disabled or not fox_hide_button.text.contains("Шкура лисицы"):
+		return "A fox hide must have its own available offer at the trading post."
+	fox_hide_button.pressed.emit()
+	if not fox_hide_button.disabled or sim.silver != wallet + 90:
+		return "The trading post must pay for a fox hide and refresh its inventory."
 	tap_key(KEY_ESCAPE)
 	store.hero_position = sim.society.office_holder(1, &"alchemist").point
 	sim.hero_point = store.hero_position

@@ -3,7 +3,8 @@ extends Node2D
 const RasterArt = preload("res://raster_art.gd")
 const Wildlife = preload("res://region_wildlife.gd")
 const LightProp = preload("res://light_prop.gd")
-const SPECIES := ["wolf", "bear"]
+const SPECIES := Wildlife.SPECIES
+const PIXELS_PER_METER := {"wolf": 59.0, "bear": 52.0, "fox": 66.0}
 const DIRECTIONS := ["south", "east", "north"]
 const FRAMES_PER_ACTION := 4
 const ACTIONS := 3
@@ -44,7 +45,7 @@ func sync_visible(markers: Array[Dictionary], population: Wildlife, scenery_orig
 			var first: AtlasTexture = frames[marker.type][0][0]
 			sprite.centered = false
 			sprite.offset = Vector2(-first.get_width() * 0.5, -FEET_Y)
-			sprite.scale = Vector2.ONE / (52.0 if marker.type == "bear" else 59.0)
+			sprite.scale = Vector2.ONE / PIXELS_PER_METER[marker.type]
 			sprites[id] = sprite
 			add_child(sprite)
 	for id: int in sprites.keys():

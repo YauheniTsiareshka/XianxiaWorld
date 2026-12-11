@@ -94,6 +94,11 @@ const FOREST_PATCHES := [
 	Rect2i(24566, 84815, 157, 109),
 	Rect2i(24588, 84647, 150, 88),
 	Rect2i(24592, 84515, 159, 38),
+	Rect2i(24754, 85530, 75, 92),
+	Rect2i(24586, 85218, 96, 96),
+	Rect2i(24722, 84946, 85, 110),
+	Rect2i(24745, 84671, 99, 113),
+	Rect2i(24619, 84440, 147, 65),
 ]
 const RIDGE_NAMES := ["Гребень Серого Склона", "Зубцы Северного Ветра"]
 const RIDGE_ROUTE_MARGIN := 0.30
@@ -133,6 +138,7 @@ var walls: Array[PackedVector2Array] = []
 var wall_bounds: Array[Rect2] = []
 var streets: Array[PackedVector2Array] = []
 var ridges: Array[Dictionary] = []
+var _terrain: Terrain
 var _ridge_paths := AStar2D.new()
 var _cultivation_seats: Array[PackedVector2Array] = []
 var intercity_road := PackedVector2Array([
@@ -182,6 +188,7 @@ var buildings: Array[Dictionary] = [
 var trees: Array[Dictionary] = []
 
 func _init(region: PackedVector2Array, terrain: Terrain) -> void:
+	_terrain = terrain
 	for city in city_areas.size():
 		build_walls(city)
 	for street: Array in STREETS:
@@ -226,7 +233,8 @@ func plant_grove(bounds: Rect2i, spacing: int, region: PackedVector2Array, terra
 				var edge := ((foot - Vector2(bounds.get_center())) / (Vector2(bounds.size) * 0.5)).length_squared()
 				if cover < lerpf(-0.49, 0.14, edge):
 					continue
-			if CITY.grow(3.0).has_point(foot) or blocks(foot, 2.8) or is_street(foot, 2.1) or ridge_at(foot, 1.5):
+			if CITY.grow(3.0).has_point(foot) or BLACK_CITY.grow(3.0).has_point(foot) \
+					or blocks(foot, 2.8) or is_street(foot, 2.1) or ridge_at(foot, 1.5) or terrain.river_at(foot, 1.35):
 				continue
 			trees.append({"foot": foot, "width": rng.randf_range(3.0, 5.2), "art": rng.randi_range(0, 1)})
 
@@ -338,22 +346,35 @@ func build_ridge_paths(region: PackedVector2Array, terrain: Terrain) -> void:
 				var tile := terrain.generate_area(Vector2i(point.floor()), Vector2i.ONE)[0]
 				if tile >= Terrain.Ground.BEACH * Terrain.VARIANTS:
 					add_ridge_path_point(point)
+	if terrain.streams != null:
+		for point in terrain.streams.detour_points:
+			if not Geometry2D.is_point_in_polygon(point, region) or ridge_at(point, RIDGE_ROUTE_MARGIN):
+				continue
+			var tile := terrain.generate_area(Vector2i(point.floor()), Vector2i.ONE)[0]
+			if tile >= Terrain.Ground.BEACH * Terrain.VARIANTS:
+				add_ridge_path_point(point)
 
 func add_ridge_path_point(point: Vector2) -> int:
 	var id := _ridge_paths.get_available_point_id()
 	var existing := _ridge_paths.get_point_ids()
 	_ridge_paths.add_point(id, point)
 	for peer in existing:
-		if not ridge_crossed(point, _ridge_paths.get_point_position(peer), RIDGE_ROUTE_MARGIN):
+		if not route_crossed(point, _ridge_paths.get_point_position(peer)):
 			_ridge_paths.connect_points(id, peer)
 	return id
+
+func route_crossed(from: Vector2, to: Vector2) -> bool:
+	return ridge_crossed(from, to, RIDGE_ROUTE_MARGIN) or water_crossed(from, to)
+
+func water_crossed(from: Vector2, to: Vector2) -> bool:
+	return _terrain.river_crossed(from, to)
 
 func ridge_detour(from: Vector2, to: Vector2) -> PackedVector2Array:
 	if not from.is_finite() or not to.is_finite():
 		return PackedVector2Array()
-	if not ridge_crossed(from, to, RIDGE_ROUTE_MARGIN):
+	if not route_crossed(from, to):
 		return PackedVector2Array([to])
-	if ridge_at(from, RIDGE_ROUTE_MARGIN) or ridge_at(to, RIDGE_ROUTE_MARGIN):
+	if route_crossed(from, from) or route_crossed(to, to):
 		return PackedVector2Array()
 	var start := add_ridge_path_point(from)
 	var finish := add_ridge_path_point(to)

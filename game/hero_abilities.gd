@@ -1,5 +1,11 @@
 extends RefCounted
 
+signal projectile_launched(shot: Projectile)
+signal projectile_ended(shot: Projectile)
+signal skill_impact(ability: int, point: Vector2)
+signal guard_applied(ability: int, duration: float)
+signal teleported(from: Vector2, to: Vector2, ability: int)
+
 const Cultivation = preload("res://cultivation_state.gd")
 const Snapshot = preload("res://snapshot_fields.gd")
 const SAVE_FIELDS := [
@@ -279,13 +285,16 @@ func release(hero: Cultivation, point: Vector2, id: int, target_available: bool,
 			ice_impact_remaining = ICE_IMPACT_DURATION
 			ice_target = target.get("point", TARGET_POINT) + TARGET_OFFSET
 			if not target.is_empty() and region_damage.is_valid():
-				return train_use(hero, id, "%s · %s" % [name, region_damage.call(target, damage)])
+				var notice: String = region_damage.call(target, damage)
+				skill_impact.emit(id, target.point)
+				return train_use(hero, id, "%s · %s" % [name, notice])
 		else:
 			show_beam(point, TARGET_POINT, id)
 		return hit_target(hero, id, damage)
 	guard_bonus = power
 	guard_remaining = hero.ability_duration(id)
 	guard_ability = id
+	guard_applied.emit(id, guard_remaining)
 	return train_use(hero, id, "%s · +%.0f к поглощению" % [name, guard_bonus])
 
 func teleport(hero: Cultivation, id: int, point: Vector2, direction: Vector2, landing: Callable) -> bool:
@@ -300,6 +309,7 @@ func teleport(hero: Cultivation, id: int, point: Vector2, direction: Vector2, la
 	teleport_remaining = TELEPORT_DURATION
 	teleport_ability = id
 	ability_cooldowns[id] = hero.ability_cooldown(id)
+	teleported.emit(point, destination, id)
 	return true
 
 func launch_projectile(point: Vector2, direction: Vector2, reach: float, damage: float, target_available: bool, kind: ProjectileKind) -> void:
@@ -320,6 +330,7 @@ func launch_projectile(point: Vector2, direction: Vector2, reach: float, damage:
 		elif hit >= 0.0:
 			shot.time_to_hit = hit * shot.duration
 	projectiles.append(shot)
+	projectile_launched.emit(shot)
 
 func advance_projectiles(step: float, hero: Cultivation, notices: PackedStringArray) -> void:
 	for index in range(projectiles.size() - 1, -1, -1):
@@ -342,6 +353,8 @@ func advance_projectiles(step: float, hero: Cultivation, notices: PackedStringAr
 				wave_burst_remaining = WAVE_BURST_DURATION
 				wave_burst_ability = Cultivation.WATER_ATTACK if shot.kind == ProjectileKind.WATER_WAVE else QI_WAVE
 				notices.append(train_use(hero, wave_burst_ability, impact.notice))
+			skill_impact.emit(-1 if shot.kind == ProjectileKind.BASIC_ATTACK else wave_burst_ability, impact.point)
+			projectile_ended.emit(shot)
 			projectiles.remove_at(index)
 			continue
 		if shot.time_to_hit <= 0.0:
@@ -355,10 +368,12 @@ func advance_projectiles(step: float, hero: Cultivation, notices: PackedStringAr
 					wave_burst_remaining = WAVE_BURST_DURATION
 					wave_burst_ability = Cultivation.WATER_ATTACK if shot.kind == ProjectileKind.WATER_WAVE else QI_WAVE
 					notices.append(hit_target(hero, wave_burst_ability, shot.damage))
+				projectile_ended.emit(shot)
 				projectiles.remove_at(index)
 				continue
 			shot.time_to_hit = INF
 		if shot.remaining <= 0.0:
+			projectile_ended.emit(shot)
 			projectiles.remove_at(index)
 
 func damage_target(damage: float) -> float:

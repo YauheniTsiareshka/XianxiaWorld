@@ -12,6 +12,13 @@ const DAY := Sim.SECONDS_PER_DAY
 
 func _initialize() -> void:
 	var world: Dictionary = JSON.parse_string(JSON.stringify(Generator.generate(41723)))
+	var fox_world := Sim.new()
+	fox_world.load_map(world)
+	var fox_failure := fox_packs(fox_world)
+	if not fox_failure.is_empty():
+		printerr("FAIL: ", fox_failure)
+		quit(1)
+		return
 	var meditation_world := Sim.new()
 	meditation_world.load_map(world)
 	var meditation_failure := knowledge_rate(meditation_world)
@@ -95,6 +102,78 @@ func _initialize() -> void:
 			return
 	print("PASS: regional economy, combat qi, knowledge rewards, target inspection, remains, gate traffic and save compatibility")
 	quit()
+
+func fox_packs(model: Sim) -> String:
+	var area := Rect2(0, 0, 100000, 100000)
+	var snapshot := model.save_state()
+	var fox_dens: Array = snapshot.region.wildlife.dens.filter(func(den: Dictionary) -> bool: return den.kind == "fox")
+	if fox_dens.size() != 2 or snapshot.region.wildlife.dens.size() != 12:
+		return "Region 17 must start with two fox dens in addition to the ten original dens."
+	for den: Dictionary in fox_dens:
+		var pack: Array = snapshot.region.wildlife.beasts.filter(func(beast: Dictionary) -> bool: return beast.den_id == den.id)
+		if pack.size() != 5 or pack.filter(func(beast: Dictionary) -> bool: return beast.rank == 11).size() != 1:
+			return "Each new fox den needs four ordinary foxes and one Foundation Establishment fox."
+		var leader: Dictionary = pack.front()
+		if leader.id != den.leader_id or leader.rank != 11 or leader.qi <= 0.0:
+			return "The founding fox must lead its pack and have qi from the start."
+	var legacy := snapshot.duplicate(true)
+	var old_animals: Dictionary = legacy.region.wildlife
+	old_animals.version = 1
+	old_animals.dens = old_animals.dens.filter(func(den: Dictionary) -> bool: return den.kind != "fox")
+	old_animals.beasts = old_animals.beasts.filter(func(beast: Dictionary) -> bool: return beast.kind != "fox")
+	old_animals.next_den = 10
+	old_animals.next_beast = 50
+	for den: Dictionary in old_animals.dens:
+		den.erase("leader_id")
+	for beast: Dictionary in old_animals.beasts:
+		beast.erase("starting_rank")
+	old_animals.beasts[0].hp = 23.0
+	legacy.beast_materials = PackedInt32Array([0, 0, 0, 0, 2])
+	legacy.region.society.people[0].beast_materials = PackedInt32Array([0, 1, 0, 0, 1])
+	var wolf_corpse := model.society.add_remains(Vector2(24672, 85661), "Волк", 0, PackedInt32Array([0, 0, 0]),
+		PackedInt32Array([0, 0]), PackedInt32Array([0, 0, 0, 0]), PackedInt32Array([0, 0, 0, 0]))
+	wolf_corpse.species = "wolf"
+	wolf_corpse.beast_materials = PackedInt32Array([1, 1, 0, 0, 0])
+	legacy.region.society.remains = model.society.save_state().remains
+	if not model.restore_state(legacy):
+		return "Old saves must load with wildlife, backpack, resident, and ground loot intact."
+	var upgraded := model.save_state()
+	if upgraded.region.wildlife.dens.size() != 12 or upgraded.region.wildlife.beasts.size() != 60 or model.wildlife.visible_beast(0).hp != 23.0:
+		return "Legacy loading must add exactly two fox dens while keeping the original animals."
+	if model.beast_materials[BeastLoot.Item.CORE] != 2 or model.society.all_people[0].beast_materials[BeastLoot.Item.WOLF_FANG] != 1 or model.society.remains[0].beast_materials[BeastLoot.Item.WOLF_HIDE] != 1:
+		return "Expanding the material catalog must preserve the contents of all legacy inventories."
+	if not model.restore_state(upgraded) or model.save_state().region.wildlife != upgraded.region.wildlife:
+		return "Saving and reopening a migrated game must preserve wildlife without adding fox dens again."
+	model.wildlife.advance(0.0, 30)
+	var den: Dictionary = upgraded.region.wildlife.dens.filter(func(entry: Dictionary) -> bool: return entry.kind == "fox").front()
+	var founder := model.wildlife.visible_beast(den.leader_id)
+	if founder.rank != 12:
+		return "A founding fox must retain its advantage when age-based cultivation advances."
+	var older_packmate := model.wildlife.visible_beast(founder.id + 1)
+	var stronger_packmate := model.wildlife.visible_beast(founder.id + 2)
+	var tied_packmate := model.wildlife.visible_beast(founder.id + 3)
+	stronger_packmate.rank = 4
+	tied_packmate.rank = 4
+	if not model.wildlife.strike_target("fox", founder.id, 100000.0, 30):
+		return "Foxes must be valid combat targets."
+	var leaders := model.wildlife.markers(area).filter(func(entry: Dictionary) -> bool: return entry.type == "fox" and entry.get("is_leader", false))
+	if leaders.size() != 2 or not leaders.any(func(entry: Dictionary) -> bool: return entry.id == stronger_packmate.id and entry.label.contains("Вожак")):
+		return "The strongest surviving fox must take over, with lower beast ID breaking equal-rank ties within the pack."
+	if model.wildlife.visible_beast(founder.id) != null or not model.restore_state(model.save_state()):
+		return "A defeated founder and its replacement must round-trip with the fox corpse."
+	if not model.wildlife.markers(area).any(func(entry: Dictionary) -> bool: return entry.id == stronger_packmate.id and entry.get("is_leader", false)):
+		return "The successor must still lead after restoring a save."
+	var corpse: Dictionary = model.society.remains.back()
+	if corpse.beast_materials[BeastLoot.Item.CORE] != 0 or BeastLoot.drops("fox", 21)[BeastLoot.Item.CORE] != 1:
+		return "Foxes must follow the beast-core rule at Core Formation."
+	model.hero_point = corpse.point
+	if corpse.species != "fox" or not model.interact_region() or not model.hero_notice.contains("Шкура лисицы") or not model.hero_notice.contains("Клык лисицы"):
+		return "Fox carcasses must keep their species and provide fox trophies."
+	if not model.wildlife.strike_target("fox", stronger_packmate.id, 100000.0, 30) or not model.wildlife.strike_target("fox", tied_packmate.id, 100000.0, 30):
+		return "Successors must be valid combat targets after reload."
+	if not model.wildlife.markers(area).any(func(entry: Dictionary) -> bool: return entry.id == older_packmate.id and entry.get("is_leader", false)):
+		return "Successive deaths must promote the strongest remaining pack member."
+	return ""
 
 func resident_ground_loot(model: Sim) -> String:
 	var society := model.society
@@ -500,16 +579,24 @@ func resident_hunting(model: Sim) -> String:
 	society = model.society
 	hunter = society.all_people[hunter_index]
 	society.decide(hunter, 0, 12.0)
-	var hunted := PackedInt32Array([1, 1, 0, 0, 1])
+	model.elapsed += 0.9
+	model.resolve_resident_strikes()
+	model.elapsed += 0.6
+	model.resolve_resident_strikes()
+	society.now = model.elapsed
+	society.decide(hunter, 0, 12.0)
+	var hunted := PackedInt32Array([1, 1, 0, 0, 1, 0, 0])
 	if model.wildlife.visible_beast(wolf.id) != null or hunter.get("beast_materials") != hunted:
 		return "A hunter must kill the animal and take its hide, fang and core from the corpse."
+	if hunter.cultivation.ability_progress(Cultivation.WATER_ATTACK) <= 0.0:
+		return "A hunter must gain attack mastery by landing a spell on a wild animal."
 	if society.has_loot(society.remains.back()):
 		return "The same animal loot cannot also be collected by the hero."
 	var keeper := society.trading_post_keeper(1)
 	hunter.path.clear()
 	hunter.point = keeper.point + Vector2.DOWN * 3.0
 	society.decide(hunter, 0, 12.0)
-	if hunter.silver != wallet + 65 or hunter.get("beast_materials") != PackedInt32Array([0, 0, 0, 0, 1]):
+	if hunter.silver != wallet + 65 or hunter.get("beast_materials") != PackedInt32Array([0, 0, 0, 0, 1, 0, 0]):
 		return "The trading post must buy the hide and fang at the usual prices and leave the core for the alchemist."
 	# Check delivery along the road when the hunter has traveled back to White Crane.
 	hunter.point = society.trading_post_keeper(0).point + Vector2.DOWN * 3.0
@@ -572,10 +659,14 @@ func outdoor_combat(model: Sim) -> String:
 	var hp := model.hero.hp
 	var qi := model.hero.qi
 	model.queue_resident_strike(opponent, 35.0, 2.7)
-	model.elapsed += 0.30
+	model.elapsed += 0.70
+	model.resolve_resident_strikes()
+	model.elapsed += 0.6
 	model.resolve_resident_strikes()
 	if model.hero.hp != hp or model.hero.qi >= qi:
 		return "A bandit attack on a cultivator must go through qi first."
+	if opponent.cultivation.ability_progress(0) <= 0.0:
+		return "A bandit must gain attack mastery by landing a spell outside the arena."
 	model.hero.qi = 1.0
 	model.wildlife_hit_target(&"hero", 35.0, model.hero_point + Vector2.LEFT)
 	if model.hero.qi != 0.0 or model.hero.hp >= hp or model.hero.hp <= 0.0:
@@ -632,7 +723,7 @@ func outdoor_combat(model: Sim) -> String:
 		return "Uncollected animal loot must stay in a bag after the carcass decays."
 	if not model.interact_region() or not model.hero_notice.contains("Шкура медведя") or not model.hero_notice.contains("Клык медведя") or not model.hero_notice.contains("Ядро зверя"):
 		return "A Core Formation bear must drop a beast core in addition to its hide and fang."
-	var collected := PackedInt32Array([1, 1, 1, 1, 1])
+	var collected := PackedInt32Array([1, 1, 1, 1, 1, 0, 0])
 	if model.beast_materials != collected:
 		return "The backpack must receive one of each beast material."
 	model.receive_region_hit(100000.0, model.hero_point + Vector2.UP)
@@ -782,31 +873,47 @@ func arena_and_events(model: Sim) -> String:
 	var previous_qi := model.hero.qi
 	var previous_hp := model.hero.hp
 	model.clear_combat_visuals()
+	var caster_qi := challenger.cultivation.qi
 	model.queue_resident_strike(challenger, 30.0, 9.5, true)
 	var cast: Dictionary = model.combat_visuals.back()
-	if cast.kind != &"duel_cast" or int(cast.amount) != 0:
-		return "A Qi Tempering duelist must telegraph with Qi Wave rather than the generic charge."
-	model.elapsed += 0.32
+	if cast.kind != &"npc_cast" or int(cast.amount) != 0 or challenger.cultivation.qi != caster_qi:
+		return "A duelist must prepare the learned Qi Wave before paying for it."
+	model.elapsed += 0.70
 	model.resolve_resident_strikes()
-	if not model.combat_visuals.any(func(cue): return cue.kind == &"duel_impact" and int(cue.amount) == 0) \
+	if not is_equal_approx(challenger.cultivation.qi, caster_qi - 22.0) or model.hero.qi != previous_qi \
+			or not model.combat_visuals.any(func(cue): return cue.kind == &"npc_projectile" and int(cue.amount) == 0):
+		return "Releasing Qi Wave must pay its qi cost and launch a projectile before impact."
+	model.elapsed += 0.7
+	model.resolve_resident_strikes()
+	if not model.combat_visuals.any(func(cue): return cue.kind == &"npc_impact" and int(cue.amount) == 0) \
 			or model.combat_visuals.any(func(cue): return cue.kind == &"pulse"):
 		return "Qi Wave must resolve with its own impact instead of the legacy arena beam."
-	if model.hero.qi >= previous_qi or model.hero.hp != previous_hp:
-		return "A duel hit must drain sufficient qi before touching health."
+	if model.hero.qi >= previous_qi or model.hero.hp != previous_hp or challenger.cultivation.ability_progress(0) <= 0.0:
+		return "A landed skill must train mastery and drain the opponent's qi before health."
 	model.hero.qi = 1.0
-	model.queue_resident_strike(challenger, 30.0, 9.5, true)
-	model.elapsed += 0.32
+	challenger.cultivation.qi = 1.0
+	model.elapsed += 0.3
 	model.resolve_resident_strikes()
-	if model.hero.qi != 0.0 or model.hero.hp >= previous_hp or model.hero.hp <= 1.0:
-		return "Only the excess damage from a duel hit may come out of health."
+	model.queue_resident_strike(challenger, 30.0, 9.5, true)
+	if model.combat_visuals.back().kind != &"npc_projectile" or int(model.combat_visuals.back().amount) != -1:
+		return "Without enough qi for a skill, a duelist must launch the shared basic attack."
+	model.elapsed += 0.60
+	model.resolve_resident_strikes()
+	if model.hero.qi != 0.0 or model.hero.hp >= previous_hp or model.hero.hp <= 1.0 or challenger.cultivation.qi != 1.0:
+		return "The basic attack must leave the caster's qi untouched and drain only excess damage from health."
+	challenger.cultivation.qi = challenger.cultivation.max_qi()
 	for technique: Vector2i in [Vector2i(1, Cultivation.ICE_NEEDLE), Vector2i(2, Cultivation.WATER_ATTACK)]:
+		model.hero.hp = model.hero.max_hp()
+		model.hero.qi = model.hero.max_qi()
 		challenger.cultivation.learn_manual(technique.x)
 		challenger.cultivation.select_manual(technique.x)
 		model.queue_resident_strike(challenger, 0.0, 9.5, true)
 		cast = model.combat_visuals.back()
-		if cast.kind != &"duel_cast" or int(cast.amount) != technique.y:
-			return "Duel animations must use the opponent's active cultivation technique."
-		model.elapsed += 0.32
+		if cast.kind != &"npc_cast" or int(cast.amount) != technique.y:
+			return "A spell telegraph must name the actual skill the NPC chose to cast."
+		model.elapsed += 1.0
+		model.resolve_resident_strikes()
+		model.elapsed += 0.7
 		model.resolve_resident_strikes()
 	challenger.cultivation.select_manual(0)
 	var qi_of_opponent := challenger.cultivation.qi
@@ -1323,7 +1430,7 @@ func black_crane_commerce(model: Sim) -> String:
 func hunt_trade(model: Sim) -> String:
 	var keeper := model.society.living.filter(func(person): return person.person_name == "Цинь Цзе").front() as TownResident
 	var wallet := model.silver
-	var materials := PackedInt32Array([2, 1, 1, 1, 1])
+	var materials := PackedInt32Array([2, 1, 1, 1, 1, 1, 1])
 	model.beast_materials = materials.duplicate()
 	if not model.has_method("sell_hunt_material"):
 		return "The trading post has no way to buy hunting materials."
@@ -1333,12 +1440,13 @@ func hunt_trade(model: Sim) -> String:
 	model.hero_point = keeper.point
 	if model.call("sell_hunt_material", keeper, BeastLoot.Item.CORE) or model.silver != wallet or model.beast_materials != materials:
 		return "The trading post cannot buy a beast core."
-	for item in [BeastLoot.Item.WOLF_HIDE, BeastLoot.Item.WOLF_FANG, BeastLoot.Item.BEAR_HIDE, BeastLoot.Item.BEAR_FANG]:
+	for item in [BeastLoot.Item.WOLF_HIDE, BeastLoot.Item.WOLF_FANG, BeastLoot.Item.BEAR_HIDE, BeastLoot.Item.BEAR_FANG,
+			BeastLoot.Item.FOX_HIDE, BeastLoot.Item.FOX_FANG]:
 		if not model.call("sell_hunt_material", keeper, item):
-			return "Both hide and fang types must be sellable."
-	if model.silver != wallet + 190 or model.beast_materials != PackedInt32Array([1, 0, 0, 0, 1]):
+			return "Hides and fangs from all three species must be sellable."
+	if model.silver != wallet + 260 or model.beast_materials != PackedInt32Array([1, 0, 0, 0, 1, 0, 0]):
 		return "Selling must pay the listed unit prices and take one piece per transaction."
-	if model.call("sell_hunt_material", keeper, BeastLoot.Item.BEAR_FANG) or model.silver != wallet + 190:
+	if model.call("sell_hunt_material", keeper, BeastLoot.Item.BEAR_FANG) or model.silver != wallet + 260:
 		return "Selling from an empty stack must leave the wallet unchanged."
 	return ""
 
@@ -1503,11 +1611,11 @@ func wildlife_and_loot(model: Sim) -> String:
 	var bounds := Rect2(0, 0, 100000, 100000)
 	var markers := model.wildlife.markers(bounds)
 	var dens := markers.filter(func(entry: Dictionary) -> bool: return entry.type == "den")
-	if dens.size() != 10 or dens.any(func(den: Dictionary) -> bool: return den.count != 5):
-		return "Region 17 needs ten dens of five starting animals each."
+	if dens.size() != 12 or dens.any(func(den: Dictionary) -> bool: return den.count != 5):
+		return "Region 17 needs twelve dens of five starting animals each."
 	model.wildlife.advance(0.0, 30)
 	markers = model.wildlife.markers(bounds)
-	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 100:
+	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 120:
 		return "Each den must gain five more individuals every thirty days."
 	if not markers.any(func(entry: Dictionary) -> bool: return entry.get("cultivation", "") == "Сердце зверя"):
 		return "Thirty-day-old beasts must begin cultivating without a manual."
@@ -1569,9 +1677,9 @@ func wildlife_and_loot(model: Sim) -> String:
 	if not model.wildlife.markers(bounds).any(func(entry: Dictionary) -> bool: return entry.get("berserk", false)):
 		return "Destroying a den must make surviving beasts berserk."
 	model.wildlife.advance(0.0, 299)
-	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 9:
+	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 11:
 		return "A destroyed den must remain absent for the whole month."
 	model.wildlife.advance(0.0, 300)
-	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 10:
+	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 12:
 		return "A replacement den must appear after thirty days."
 	return ""

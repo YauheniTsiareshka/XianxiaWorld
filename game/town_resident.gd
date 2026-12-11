@@ -141,7 +141,7 @@ func save_state() -> Dictionary:
 func restore_state(data: Variant) -> bool:
 	if not Snapshot.valid(self, data, SAVE_FIELDS) or not valid_saved_fields(data):
 		return false
-	var materials: Variant = data.get("beast_materials", BeastLoot.empty())
+	var materials: Variant = BeastLoot.restore_stack(data.get("beast_materials", BeastLoot.empty()))
 	var target_id: Variant = data.get("hunt_target", -1)
 	var deadline: Variant = data.get("hunt_until", 0.0)
 	var home: Variant = data.get("hunt_home", Vector2.INF)
@@ -151,7 +151,7 @@ func restore_state(data: Variant) -> bool:
 	var shift_end: Variant = data.get("shift_ends_at", 0.0)
 	var destination: Variant = data.get("merchant_destination", -1)
 	var duty_charged: Variant = data.get("merchant_duty_charged", false)
-	if not valid_stack(materials, BeastLoot.NAMES.size()) or not target_id is int or target_id < -1:
+	if materials == null or not target_id is int or target_id < -1:
 		return false
 	if not finite_number(deadline) or deadline < 0.0:
 		return false
@@ -171,7 +171,7 @@ func restore_state(data: Variant) -> bool:
 		if not restored_cultivation.restore_state(data.cultivation):
 			return false
 	Snapshot.apply(self, data, SAVE_FIELDS)
-	beast_materials = materials.duplicate()
+	beast_materials = materials
 	hunt_target = target_id
 	hunt_until = deadline
 	hunt_home = home

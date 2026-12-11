@@ -12,6 +12,7 @@ const BuildingInterior = preload("res://building_interior.gd")
 const WalkingCollision = preload("res://walking_collision.gd")
 const BeastLoot = preload("res://beast_loot.gd")
 const Wildlife = preload("res://region_wildlife.gd")
+const Abilities = preload("res://hero_abilities.gd")
 const DAY := 600.0
 const CAPACITIES := [50, 90]
 const CIVIC_FACTION := &"Город Белого Журавля"
@@ -107,6 +108,9 @@ var raid_alarm_gates := PackedInt32Array([-1, -1])
 var walkable_land: Callable
 var hero_hit: Callable
 var hero_status: Callable
+var npc_attack: Callable
+var npc_guard_bonus: Callable
+var npc_escape: Callable
 var now := 0.0
 var last_day := 0
 var next_decisions := 0.0
@@ -339,18 +343,18 @@ static func restore_remains(data: Variant) -> Dictionary:
 	var rank: Variant = data.get("rank", -1)
 	var technique: Variant = data.get("technique", "")
 	var species: Variant = data.get("species", "")
-	if not rank is int or rank < -1 or rank > Cultivation.STAGES.size() * Cultivation.LEVELS_PER_REALM or not technique is String or species not in ["", "wolf", "bear"]:
+	if not rank is int or rank < -1 or rank > Cultivation.STAGES.size() * Cultivation.LEVELS_PER_REALM or not technique is String or (species != "" and species not in Wildlife.SPECIES):
 		return {}
 	var beast_id: Variant = data.get("beast_id", -1)
 	if not beast_id is int or beast_id < -1 or (beast_id >= 0 and species.is_empty()):
 		return {}
-	var materials: Variant = data.get("beast_materials", BeastLoot.drops(species, rank))
-	if not Resident.valid_stack(materials, BeastLoot.NAMES.size()):
+	var materials: Variant = BeastLoot.restore_stack(data.get("beast_materials", BeastLoot.drops(species, rank)))
+	if materials == null:
 		return {}
 	return {"point": data.point, "name": data.name, "silver": data.silver, "bag": data.bag,
 		"wildlife_kill": data.wildlife_kill, "decays_at": data.decays_at, "scrolls": data.scrolls.duplicate(),
 		"pills": data.pills.duplicate(), "medicines": data.medicines.duplicate(), "herbs": data.herbs.duplicate(),
-		"beast_materials": materials.duplicate(),
+		"beast_materials": materials,
 		"rank": rank, "technique": technique, "species": species, "beast_id": beast_id}
 
 func setup(layout: Town, shops: Market, animals: RefCounted, land: Callable, hit_player: Callable,
@@ -873,7 +877,7 @@ func can_pass_occupied_waypoint(person: Resident, waypoint: Vector2) -> bool:
 	if not occupied:
 		return false
 	if city < 0 and town.city_at(following) < 0 and person.point.distance_squared_to(following) > 36.0:
-		return not town.ridge_crossed(person.point, following, Town.RIDGE_ROUTE_MARGIN) \
+		return not town.route_crossed(person.point, following) \
 			and local_segment_clear(person.point, person.point.move_toward(following, 6.0))
 	return local_segment_clear(person.point, following)
 
@@ -1174,6 +1178,8 @@ func walk_detour_ground_clear(origin: Vector2, point: Vector2, city: int, room: 
 	return true
 
 func pedestrian_step_is_clear(from: Vector2, to: Vector2, neighbors: Array[Resident], clearance: Vector2, at_gate: bool) -> bool:
+	if town.water_crossed(from, to):
+		return false
 	if at_gate and (town.wall_at(to, 0.22) or town.blocks(to, 0.20)):
 		return false
 	if not at_gate and (Town.CITY.has_point(to) or Town.BLACK_CITY.has_point(to)):
@@ -1516,7 +1522,7 @@ func work_hunt(person: Resident, day: int) -> void:
 		return
 	if repel_hunt_pursuer(person, day, beast.id):
 		return
-	if person.point.distance_to(beast.point) > HUNT_REACH or not local_segment_clear(person.point, beast.point):
+	if person.point.distance_to(beast.point) > npc_attack_reach(person, HUNT_REACH) or not local_segment_clear(person.point, beast.point):
 		pursue(person, beast.point)
 		return
 	person.path.clear()
@@ -1528,7 +1534,7 @@ func work_hunt(person: Resident, day: int) -> void:
 		finish_hunt(person)
 
 func repel_hunt_pursuer(person: Resident, day: int, ignore_id := -1) -> bool:
-	var pursuer: Wildlife.Beast = wildlife.hunt_target(person.point, HUNT_REACH, func(candidate: Wildlife.Beast) -> bool:
+	var pursuer: Wildlife.Beast = wildlife.hunt_target(person.point, npc_attack_reach(person, HUNT_REACH), func(candidate: Wildlife.Beast) -> bool:
 		return candidate.id != ignore_id and candidate.target == person and local_segment_clear(person.point, candidate.point))
 	if pursuer == null:
 		return false
@@ -1536,8 +1542,9 @@ func repel_hunt_pursuer(person: Resident, day: int, ignore_id := -1) -> bool:
 	return true
 
 func hunt_strike(person: Resident, beast: Wildlife.Beast, day: int) -> void:
-	show_strike(person, beast.point, true)
-	wildlife.strike_target(beast.kind, beast.id, person.strength() * HUNT_DAMAGE, day, person)
+	attack_target(person, beast, person.strength() * HUNT_DAMAGE, HUNT_REACH,
+		func(damage: float, _from: Vector2) -> void:
+			wildlife.strike_target(beast.kind, beast.id, damage, day, person), true)
 
 func hunt_corpse(beast_id: int) -> Dictionary:
 	for body in remains:
@@ -1695,12 +1702,13 @@ func defend_gate(person: Resident) -> bool:
 	person.meditating = false
 	if target != null:
 		person.activity = "Отбивает нападение бандитов"
-		if person.point.distance_to(target.point) <= BANDIT_REACH and bandit_strike_clear(person.point, target.point):
+		if person.point.distance_to(target.point) <= npc_attack_reach(person, BANDIT_REACH) and bandit_strike_clear(person.point, target.point):
 			person.path.clear()
 			person.path_index = 0
 			if now - person.strike_at >= GUARD_STRIKE_PERIOD:
-				show_strike(person, target.point)
-				damage_person(target, person.strength() * 0.30, false, false, "атака стражника · " + person.person_name, person.point)
+				attack_target(person, target, person.strength() * 0.30, BANDIT_REACH,
+					func(damage: float, from: Vector2) -> void:
+						damage_person(target, damage, false, false, "атака стражника · " + person.person_name, from))
 		else:
 			pursue(person, target.point)
 		return true
@@ -2171,7 +2179,7 @@ func act_for_bands() -> void:
 			var attacking_hero := false
 			if player.alive and player.cultivates and town.city_at(player.point) < 0:
 				var separation := person.point.distance_to(player.point)
-				if separation <= BANDIT_REACH:
+				if separation <= npc_attack_reach(person, BANDIT_REACH) and bandit_strike_clear(person.point, player.point):
 					attacking_hero = true
 					hero_hit.call(person, person.strength() * 0.30, BANDIT_REACH)
 				elif target == null and separation < 20.0:
@@ -2193,7 +2201,7 @@ func act_for_raider(person: Resident, band: Dictionary, player: Dictionary) -> v
 	var separation := person.point.distance_to(Vector2(player.point))
 	person.task = &"raid"
 	if player.alive and (inside or on_approach) and (hero_city == city or hero_outside):
-		if separation <= BANDIT_REACH and bandit_strike_clear(person.point, player.point):
+		if separation <= npc_attack_reach(person, BANDIT_REACH) and bandit_strike_clear(person.point, player.point):
 			hero_hit.call(person, person.strength() * 0.30, BANDIT_REACH)
 			return
 		if on_approach and not inside and hero_outside and separation < 9.0 and bandit_strike_clear(person.point, player.point):
@@ -2205,7 +2213,7 @@ func act_for_raider(person: Resident, band: Dictionary, player: Dictionary) -> v
 		target = closest_person(person.point, 38.0, func(candidate: Resident) -> bool:
 			return candidate.home_city == city and candidate.faction != person.faction)
 	elif on_approach:
-		target = closest_person(person.point, BANDIT_REACH, func(candidate: Resident) -> bool:
+		target = closest_person(person.point, npc_attack_reach(person, BANDIT_REACH), func(candidate: Resident) -> bool:
 			return (candidate.home_city == city or candidate.task == &"merchant") and candidate.faction != person.faction \
 				and bandit_strike_clear(person.point, candidate.point))
 	if target != null:
@@ -2258,18 +2266,24 @@ func can_raid(members: Array, city: int) -> bool:
 	return force >= defense * 1.25
 
 func attack_person(attacker: Resident, target: Resident, band: Dictionary) -> void:
-	if attacker.point.distance_to(target.point) > BANDIT_REACH or not bandit_strike_clear(attacker.point, target.point):
+	if attacker.point.distance_to(target.point) > npc_attack_reach(attacker, BANDIT_REACH) or not bandit_strike_clear(attacker.point, target.point):
 		pursue(attacker, target.point)
 		return
 	attacker.path.clear()
 	attacker.activity = "Ведёт бой"
-	show_strike(attacker, target.point)
-	var body := damage_person(target, attacker.strength() * 0.30, false, false, "нападение · " + attacker.person_name, attacker.point)
+	attack_target(attacker, target, attacker.strength() * 0.30, BANDIT_REACH,
+		func(damage: float, from: Vector2) -> void:
+			resolve_bandit_hit(attacker, target, band, damage, from))
+
+func resolve_bandit_hit(attacker: Resident, target: Resident, band: Dictionary, damage: float, from: Vector2) -> void:
+	var body := damage_person(target, damage, false, false, "нападение · " + attacker.person_name, from)
 	if not body.is_empty():
 		share_loot(body, band)
-	elif target.alive:
-		show_strike(target, attacker.point)
-		damage_person(attacker, target.strength() * 0.15, false, false, "ответный удар · " + target.person_name, target.point)
+	elif attacker.alive and target.alive and target.point.distance_to(attacker.point) <= npc_attack_reach(target, BANDIT_REACH) \
+			and bandit_strike_clear(target.point, attacker.point):
+		attack_target(target, attacker, target.strength() * 0.15, BANDIT_REACH,
+			func(counter_damage: float, source: Vector2) -> void:
+				damage_person(attacker, counter_damage, false, false, "ответный удар · " + target.person_name, source))
 
 func share_loot(body: Dictionary, band: Dictionary) -> void:
 	var members: Array = band.members.filter(func(person: Resident) -> bool: return person.alive)
@@ -2313,16 +2327,19 @@ func store_item(person: Resident, kind: String, index: int, amount := 1) -> void
 		"beast_materials": person.beast_materials[index] += amount
 
 func fight_rival(person: Resident) -> void:
-	if not person.rival.alive:
+	var rival := person.rival
+	if not rival.alive:
 		person.rival = null
 		return
-	if person.point.distance_to(person.rival.point) > 2.5:
-		route_to(person, person.rival.point, -1)
+	var reach := 2.5
+	if person.point.distance_to(rival.point) > npc_attack_reach(person, reach) or not bandit_strike_clear(person.point, rival.point):
+		route_to(person, rival.point, -1)
 	else:
 		person.path.clear()
 		person.activity = "Дерётся из-за добычи"
-		show_strike(person, person.rival.point)
-		damage_person(person.rival, person.strength() * 0.34, false, false, "драка за добычу · " + person.person_name, person.point)
+		attack_target(person, rival, person.strength() * 0.34, reach,
+			func(damage: float, from: Vector2) -> void:
+				damage_person(rival, damage, false, false, "драка за добычу · " + person.person_name, from))
 
 func clear_den(person: Resident, day: int) -> void:
 	var order := person.den_order
@@ -2331,13 +2348,31 @@ func clear_den(person: Resident, day: int) -> void:
 		wildlife.release_cleanup(order)
 		person.den_order = -1
 		return
-	if person.path.is_empty() and person.point.distance_to(point) > 9.0:
-		route_to(person, point, -1)
+	var base_reach := 9.0
+	var reach := npc_attack_reach(person, base_reach)
+	var target: Dictionary = wildlife.cleanup_target(order, person.point, reach)
+	if target.is_empty() or not bandit_strike_clear(person.point, target.point):
+		if person.path.is_empty():
+			route_to(person, point, -1)
 		return
-	var target: Dictionary = wildlife.cleanup_target(order, person.point, 9.0)
-	if not target.is_empty():
-		show_strike(person, target.point, true)
-		wildlife.strike_target(target.type, target.id, person.strength() * 0.55, day)
+	var combat_target: Variant = target if target.type == "den" else wildlife.visible_beast(target.id)
+	if combat_target == null:
+		return
+	if person.cultivation != null and npc_attack.is_valid():
+		person.path.clear()
+	attack_target(person, combat_target, person.strength() * HUNT_DAMAGE, base_reach,
+		func(damage: float, _from: Vector2) -> void:
+			wildlife.strike_target(target.type, target.id, damage, day), true)
+
+func npc_attack_reach(person: Resident, base_reach: float) -> float:
+	return Abilities.BASIC_ATTACK_RANGE if person.cultivation != null and npc_attack.is_valid() else base_reach
+
+func attack_target(person: Resident, target: Variant, damage: float, reach: float, on_hit: Callable, ranged := false) -> void:
+	if person.cultivation != null and npc_attack.is_valid():
+		npc_attack.call(person, target, damage, reach, on_hit)
+		return
+	show_strike(person, target.point, ranged)
+	on_hit.call(damage, person.point)
 
 func show_strike(person: Resident, target: Vector2, ranged := false) -> void:
 	person.show_strike(target, now)
@@ -2361,7 +2396,10 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 	if person.cultivation == null:
 		person.mortal_health = maxf(limit, person.mortal_health - amount)
 	else:
-		var damage := maxf(1.0, amount - 0.1 * person.cultivation.absorption())
+		var absorption := person.cultivation.absorption()
+		if npc_guard_bonus.is_valid():
+			absorption += float(npc_guard_bonus.call(person))
+		var damage := maxf(1.0, amount - 0.12 * absorption)
 		var losses := person.cultivation.take_qi_damage(damage, limit)
 		if losses.x > 0.0:
 			person.show_hit(source, now)
@@ -2371,6 +2409,8 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 		person.show_hit(source, now)
 		combat_visual.emit(source, person.point, &"impact", damage)
 	if person.health() > 0.0:
+		if damage > 0.0 and not nonlethal and person.cultivation != null and npc_escape.is_valid():
+			npc_escape.call(person, before, source)
 		return {}
 	person.alive = false
 	person.meditating = false
@@ -2753,6 +2793,8 @@ func local_path(city: int, from: Vector2, target: Vector2) -> PackedVector2Array
 	return result
 
 func local_segment_clear(from: Vector2, target: Vector2) -> bool:
+	if town.water_crossed(from, target):
+		return false
 	var samples := maxi(1, ceili(from.distance_to(target) / 0.28))
 	for index in range(1, samples + 1):
 		var point := from.lerp(target, float(index) / samples)

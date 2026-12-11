@@ -19,6 +19,7 @@ func run() -> void:
 	var detail = view.terrain_view
 	view.set_physics_process(false)
 	detail.set_physics_process(false)
+	var daylight_time: float = detail.simulation.elapsed
 	var center: Vector2 = detail.center
 	var scale: float = detail.display_tile()
 	var worst_row := 0
@@ -60,7 +61,31 @@ func run() -> void:
 		if rgb_distance(night.get_pixel(x, middle.y), daylight * tint) > 0.025:
 			fail("The transition shader and the surrounding tiles must receive the same night tint.")
 			return
-	print("PASS: shoreline atlas seams, outer shoal gradient and matching night tint; max water color step: %.3f" % largest_step)
+	detail.simulation.elapsed = daylight_time
+	detail.center = Vector2(24735.5, 85302.5)
+	detail.scenery.hide()
+	detail.features.hide()
+	detail.rebuild()
+	await RenderingServer.frame_post_draw
+	var stream := root.get_texture().get_image()
+	var bank_offset := roundi(scale * 7.0)
+	var stream_color := stream.get_pixelv(middle)
+	var left_bank := stream.get_pixel(middle.x - bank_offset, middle.y)
+	var right_bank := stream.get_pixel(middle.x + bank_offset, middle.y)
+	if rgb_distance(stream_color, left_bank) < 0.16 or rgb_distance(stream_color, right_bank) < 0.16:
+		fail("The river must render a distinct water channel between two banks.")
+		return
+	var stream_step := 0.0
+	# Sample across integer tile edges, where an unblended water-to-bank jump would appear.
+	for world_x in range(ceilf(detail.center.x - 7.0), ceilf(detail.center.x + 7.0)):
+		var x := middle.x + roundi((world_x - detail.center.x) * scale)
+		var left_pixel := stream.get_pixel(x - 1, middle.y)
+		var right_pixel := stream.get_pixel(x, middle.y)
+		stream_step = maxf(stream_step, rgb_distance(left_pixel, right_pixel))
+	if stream_step > 0.20:
+		fail("River bank transitions must blend between tiles; largest seam color step: %.3f." % stream_step)
+		return
+	print("PASS: coast atlas seams, night tint, shoal and river bank gradients; max pixel steps %.3f / %.3f" % [largest_step, stream_step])
 	quit()
 
 func count_row_artifacts(image: Image, detail: Control) -> int:

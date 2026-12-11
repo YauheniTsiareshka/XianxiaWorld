@@ -154,8 +154,8 @@ class FieldMarkers extends Node2D:
 				frame.region.size.y = floorf(frame.region.size.y * 0.54)
 			herbs.append(frame)
 		body_art = RasterArt.single_frame("res://art/fallen-person.png")
-		beast_remains["wolf"] = RasterArt.single_frame("res://art/fallen-wolf.png")
-		beast_remains["bear"] = RasterArt.single_frame("res://art/fallen-bear.png")
+		for species: String in WildlifeSprites.SPECIES:
+			beast_remains[species] = RasterArt.single_frame("res://art/fallen-%s.png" % species)
 		den_art = RasterArt.single_frame("res://art/animal-den.png")
 
 	func update_visible(items: Array[Dictionary], origin: Vector2) -> void:
@@ -170,9 +170,9 @@ class FieldMarkers extends Node2D:
 				"herb": draw_herb(p, marker.kind, marker.color)
 				"loot": draw_loot(p)
 				"corpse": draw_corpse(p, marker.get("species", ""))
-				"wolf", "bear":
+				"wolf", "bear", "fox":
 					if wildlife_sprites == null or not wildlife_sprites.frames.has(marker.type):
-						draw_animal(p, marker.type == "bear", marker.berserk)
+						draw_animal(p, marker.type, marker.berserk)
 				"den": draw_den(p)
 
 	func draw_sprite(art: AtlasTexture, point: Vector2, width: float, anchor_y: float) -> void:
@@ -204,17 +204,23 @@ class FieldMarkers extends Node2D:
 		draw_line(p + Vector2(-0.48, 0.01), p + Vector2(-0.74, 0.18), Color("a39386"), 0.12, true)
 
 	static func corpse_width(species: String) -> float:
-		return 2.7 if species == "bear" else (2.05 if species == "wolf" else 1.95)
+		match species:
+			"bear": return 2.7
+			"wolf": return 2.05
+			"fox": return 1.65
+		return 1.95
 
-	func draw_animal(p: Vector2, bear: bool, berserk: bool) -> void:
-		var scale_factor := 1.55 if bear else 1.0
-		var fur := Color("574234") if bear else Color("626d77")
+	func draw_animal(p: Vector2, species: String, berserk: bool) -> void:
+		var scales := {"wolf": 1.0, "bear": 1.55, "fox": 0.83}
+		var colors := {"wolf": Color("626d77"), "bear": Color("574234"), "fox": Color("a45533")}
+		var scale_factor: float = scales[species]
+		var fur: Color = colors[species]
 		draw_set_transform(p, 0, Vector2.ONE * scale_factor)
 		draw_line(Vector2(-0.57, -0.4), Vector2(0.52, -0.45), fur, 0.56, true)
 		draw_line(Vector2(-0.57, -0.36), Vector2(-0.6, 0), fur.darkened(0.16), 0.18, true)
 		draw_line(Vector2(0.44, -0.36), Vector2(0.51, 0), fur.darkened(0.16), 0.16, true)
 		draw_circle(Vector2(0.66, -0.58), 0.28, fur, true, -1.0, true)
-		if bear:
+		if species == "bear":
 			draw_circle(Vector2(0.53, -0.82), 0.12, fur.darkened(0.16), true, -1.0, true)
 		else:
 			draw_colored_polygon(PackedVector2Array([Vector2(0.45, -0.6), Vector2(0.43, -0.96),
@@ -377,6 +383,8 @@ class SurveyMap extends Control:
 				var tint := LAND if on_land else WATER
 				draw_rect(tile, tint.lightened(float(terrain.tile_hash(cell) & 7) * 0.008))
 				draw_rect(tile, tint.darkened(0.22), false)
+				if terrain.streams != null:
+					draw_streams_in_cell(tile)
 				if town != null:
 					draw_ridges_in_cell(tile)
 		if town != null:
@@ -413,6 +421,16 @@ class SurveyMap extends Control:
 				draw_colored_polygon(map_points(piece), RIDGE_ROCK)
 			for piece in Geometry2D.intersect_polyline_with_polygon(ridge.crest, corners):
 				draw_polyline(map_points(piece), RIDGE_CREST, 1.0, true)
+
+	func draw_streams_in_cell(tile: Rect2) -> void:
+		var cell := Rect2(units_origin + (tile.position - chart.get_center()) / map_scale, tile.size / map_scale)
+		var corners := PackedVector2Array([cell.position, Vector2(cell.end.x, cell.position.y),
+			cell.end, Vector2(cell.position.x, cell.end.y)])
+		for course in terrain.streams.courses:
+			if not course.bounds.intersects(cell):
+				continue
+			for piece in Geometry2D.intersect_polyline_with_polygon(course.centerline, corners):
+				draw_polyline(map_points(piece), WATER.lightened(0.12), maxf(1.0, 4.0 * map_scale), true)
 
 	func map_points(points: PackedVector2Array) -> PackedVector2Array:
 		var mapped := PackedVector2Array()

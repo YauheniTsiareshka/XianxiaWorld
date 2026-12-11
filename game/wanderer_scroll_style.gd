@@ -98,6 +98,11 @@ static func beast_material_icon(item: int) -> ImageTexture:
 		BeastLoot.Item.BEAR_FANG:
 			pixels = FANG_PIXELS
 			shade = Color("b18c5a")
+		BeastLoot.Item.FOX_HIDE:
+			shade = Color("cc7441")
+		BeastLoot.Item.FOX_FANG:
+			pixels = FANG_PIXELS
+			shade = Color("d3ae87")
 		BeastLoot.Item.CORE:
 			pixels = CORE_PIXELS
 			shade = Color("a65abd")

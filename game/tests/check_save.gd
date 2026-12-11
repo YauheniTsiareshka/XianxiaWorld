@@ -68,7 +68,7 @@ func run() -> void:
 	model.medicines[1] = 6
 	model.scrolls[1] = 1
 	model.herbs[3] = 2
-	model.beast_materials = PackedInt32Array([2, 0, 0, 1, 1])
+	model.beast_materials = PackedInt32Array([2, 0, 0, 1, 1, 1, 2])
 	model.silver = 671
 	model.society.treasuries[0] = 250
 	model.society.treasuries[1] = 762
@@ -86,7 +86,7 @@ func run() -> void:
 	resident.rival = rival
 	model.wildlife.advance(0.0, 270)
 	var dens := get_dens(model)
-	if dens.size() != 10 or not dens[0].raiding:
+	if dens.size() != 12 or not dens[0].raiding:
 		fail("The fixture must include a raid.")
 		return
 	var destroyed: int = dens[0].id
@@ -141,7 +141,7 @@ func run() -> void:
 	if restored.fog_cells != expected_fog or restored.hero.pills[0] != 3 or restored.medicines[1] != 6 or restored.herbs[3] != 2 or restored.scrolls[1] != 1 or restored.hero.hp != 311.0 or restored.hero.qi != 441.0:
 		fail("The backpack, stats and fog must survive a restart.")
 		return
-	if restored.beast_materials != PackedInt32Array([2, 0, 0, 1, 1]):
+	if restored.beast_materials != PackedInt32Array([2, 0, 0, 1, 1, 1, 2]):
 		fail("Hides, fangs and cores must survive a restart in the backpack.")
 		return
 	if restored.society.treasuries != PackedInt32Array([250, 762]) or restored.market.funds != PackedInt32Array([55, 925]) or restored.residents[14].rival != restored.residents[15] or restored.residents[14].silver != 314:

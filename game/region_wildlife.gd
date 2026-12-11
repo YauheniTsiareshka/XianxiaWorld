@@ -8,6 +8,17 @@ const Cultivation = preload("res://cultivation_state.gd")
 const WalkingCollision = preload("res://walking_collision.gd")
 
 const INITIAL_DENS := 10
+const FOX_DENS := 2
+const FOX_FOUNDER_RANK := Cultivation.LEVELS_PER_REALM + 1
+const SPECIES := ["wolf", "bear", "fox"]
+const SPECIES_NAMES := {"wolf": "Волк", "bear": "Медведь", "fox": "Лисица"}
+const DEN_NAMES := {"wolf": "Волчье логово", "bear": "Медвежье логово", "fox": "Лисье логово"}
+const MARKER_COLORS := {"wolf": Color("b4c0c6"), "bear": Color("bd855c"), "fox": Color("d68950")}
+const SPECIES_STATS := {
+	"wolf": {"attack": 77.0, "hp": 78.0, "pace": 5.3, "radius": 0.60},
+	"bear": {"attack": 105.0, "hp": 140.0, "pace": 4.1, "radius": 0.85},
+	"fox": {"attack": 65.0, "hp": 66.0, "pace": 5.8, "radius": 0.49},
+}
 const COHORT_SIZE := 5
 const CYCLE_DAYS := 30
 const RAID_SIZE := 50
@@ -17,7 +28,7 @@ const RAID_REACH := 6.5
 const RAID_DURATION := 28.0
 const DEN_HIT_RADIUS := 2.0
 const ATTACK_WINDUP := 0.25
-const SAVE_VERSION := 1
+const SAVE_VERSION := 2
 const SAVE_FIELDS := {
 	"version": TYPE_INT, "day": TYPE_INT, "clock": TYPE_FLOAT, "time_buffer": TYPE_FLOAT,
 	"next_den": TYPE_INT, "next_beast": TYPE_INT, "random_seed": TYPE_INT, "random_state": TYPE_INT,
@@ -39,6 +50,7 @@ class Beast:
 	var den_id: int
 	var kind: String
 	var born: int
+	var starting_rank := 0
 	var rank := 0
 	var hp: float
 	var qi := 0.0
@@ -57,13 +69,13 @@ class Beast:
 	var waypoint := 0
 
 	func attack() -> float:
-		return (105.0 if kind == "bear" else 77.0) + 13.0 * rank + (15.0 if berserk else 0.0)
+		return SPECIES_STATS[kind].attack + 13.0 * rank + (15.0 if berserk else 0.0)
 
-	func display_name() -> String:
-		return "Медведь" if kind == "bear" else "Волк"
+	func display_name(leader := false) -> String:
+		return SPECIES_NAMES[kind] + (" · Вожак" if leader else "")
 
 	func max_hp() -> float:
-		return (140.0 if kind == "bear" else 78.0) + 7.0 * rank
+		return SPECIES_STATS[kind].hp + 7.0 * rank
 
 	func max_qi() -> float:
 		if rank <= 0:
@@ -71,11 +83,10 @@ class Beast:
 		return 135.0 + 34.0 * (rank - 1) if kind == "bear" else 80.0 + 24.0 * (rank - 1)
 
 	func speed() -> float:
-		var pace := 4.1 if kind == "bear" else 5.3
-		return pace * (1.2 if berserk else 1.0)
+		return SPECIES_STATS[kind].pace * (1.2 if berserk else 1.0)
 
 	func hit_radius() -> float:
-		return 0.85 if kind == "bear" else 0.60
+		return SPECIES_STATS[kind].radius
 
 	func face_toward(target: Vector2) -> void:
 		if point.distance_squared_to(target) > 0.0001:
@@ -90,6 +101,7 @@ class Den:
 	var replace_on := -1
 	var claimed := false
 	var beasts: Array[Beast] = []
+	var leader_id := -1
 	var raid_city := -1
 	var next_raid := 0
 	var raid_ends := INF
@@ -139,6 +151,17 @@ func setup(region: PackedVector2Array, land: Callable, cities: PackedVector2Arra
 		var point := _find_den_site(near, 105.0 + index * 110.0, 205.0 + index * 180.0)
 		if point.is_finite():
 			_add_den(point, "wolf" if index % 2 == 0 else "bear", day)
+	_seed_fox_dens(day)
+
+func _seed_fox_dens(day: int) -> void:
+	# Site selection for the added dens leaves the original wildlife RNG state intact.
+	var original_state := _random.state
+	for index in FOX_DENS:
+		var near := _cities[index] if index < _cities.size() else Vector2.INF
+		var point := _find_den_site(near, 275.0, 500.0)
+		if point.is_finite():
+			_add_den(point, "fox", day)
+	_random.state = original_state
 
 func set_combat(find_target: Callable, target_position: Callable, hit_target: Callable, hit_city: Callable) -> void:
 	_find_target = find_target
@@ -156,6 +179,7 @@ func save_state(people: Array) -> Dictionary:
 	for den: Den in _dens.values():
 		den_records.append({
 			"id": den.id, "kind": den.kind, "point": den.point, "hp": den.hp,
+			"leader_id": den.leader_id,
 			"next_birth": den.next_birth, "replace_on": den.replace_on, "claimed": den.claimed,
 			"raid_city": den.raid_city, "next_raid": den.next_raid, "raid_ends": den.raid_ends,
 			"route": den.route.duplicate(),
@@ -169,6 +193,7 @@ func save_state(people: Array) -> Dictionary:
 			target = people_by_object.get(beast.target)
 		beast_records.append({
 			"id": beast.id, "den_id": beast.den_id, "kind": beast.kind, "born": beast.born,
+			"starting_rank": beast.starting_rank,
 			"rank": beast.rank, "hp": beast.hp, "qi": beast.qi, "point": beast.point, "previous": beast.previous,
 			"destination": beast.destination, "berserk": beast.berserk, "target": target,
 			"search_at": beast.search_at, "attack_at": beast.attack_at, "waypoint": beast.waypoint,
@@ -180,8 +205,9 @@ func save_state(people: Array) -> Dictionary:
 	}
 
 func restore_state(data: Variant, people: Array) -> bool:
-	if not _has_save_fields(data, SAVE_FIELDS) or data.version != SAVE_VERSION:
+	if not _has_save_fields(data, SAVE_FIELDS) or data.version not in [1, SAVE_VERSION]:
 		return false
+	var legacy: bool = data.version == 1
 	if data.day < 0 or data.next_den < 0 or data.next_beast < 0 or not _is_timer(data.clock):
 		return false
 	if not _is_timer(data.time_buffer) or data.time_buffer >= STEP:
@@ -189,7 +215,7 @@ func restore_state(data: Variant, people: Array) -> bool:
 	var dens: Dictionary[int, Den] = {}
 	var beasts: Dictionary[int, Beast] = {}
 	for record: Variant in data.dens:
-		var den := _restore_den(record, data.day, data.next_den)
+		var den := _restore_den(record, data.day, data.next_den, legacy)
 		if den == null or dens.has(den.id):
 			return false
 		dens[den.id] = den
@@ -199,11 +225,19 @@ func restore_state(data: Variant, people: Array) -> bool:
 		var den: Den = dens.get(record.den_id)
 		if den == null or beasts.has(record.id):
 			return false
-		var beast := _restore_beast(record, den, data.day, data.next_beast, people)
+		var beast := _restore_beast(record, den, data.day, data.next_beast, people, legacy)
 		if beast == null:
 			return false
 		den.beasts.append(beast)
 		beasts[beast.id] = beast
+	for den: Den in dens.values():
+		if den.kind != "fox" or den.beasts.is_empty():
+			if den.leader_id != -1:
+				return false
+		else:
+			var leader: Beast = beasts.get(den.leader_id)
+			if leader == null or leader.den_id != den.id:
+				return false
 	# Commit only after every record and reference has been checked.
 	_dens = dens
 	_beasts = beasts
@@ -215,12 +249,17 @@ func restore_state(data: Variant, people: Array) -> bool:
 	_random.seed = data.random_seed
 	_random.state = data.random_state
 	_walkable_tiles.clear()
+	if legacy:
+		_seed_fox_dens(_day)
 	return true
 
-func _restore_den(record: Variant, day: int, next_den: int) -> Den:
+func _restore_den(record: Variant, day: int, next_den: int, legacy: bool) -> Den:
 	if not _has_save_fields(record, DEN_FIELDS):
 		return null
-	if record.id < 0 or record.id >= next_den or record.kind not in ["wolf", "bear"]:
+	if record.id < 0 or record.id >= next_den or record.kind not in SPECIES or (legacy and record.kind == "fox"):
+		return null
+	var leader_id: Variant = -1 if legacy else record.get("leader_id")
+	if not leader_id is int or leader_id < -1:
 		return null
 	if not _saved_position(record.point) or not _is_timer(record.hp):
 		return null
@@ -245,6 +284,7 @@ func _restore_den(record: Variant, day: int, next_den: int) -> Den:
 	den.kind = record.kind
 	den.point = record.point
 	den.hp = record.hp
+	den.leader_id = leader_id
 	den.next_birth = record.next_birth
 	den.replace_on = record.replace_on
 	den.claimed = record.claimed
@@ -254,10 +294,13 @@ func _restore_den(record: Variant, day: int, next_den: int) -> Den:
 	den.route = record.route.duplicate()
 	return den
 
-func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, people: Array) -> Beast:
+func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, people: Array, legacy: bool) -> Beast:
 	if record.id < 0 or record.id >= next_beast or record.kind != den.kind:
 		return null
 	if record.born < 0 or record.born > day or record.rank < 0 or record.rank > 30:
+		return null
+	var starting_rank: Variant = 0 if legacy else record.get("starting_rank")
+	if not starting_rank is int or (starting_rank != 0 and (den.kind != "fox" or starting_rank != FOX_FOUNDER_RANK or starting_rank > record.rank)):
 		return null
 	if not is_finite(record.hp) or record.hp <= 0.0 or record.berserk != (den.hp == 0.0):
 		return null
@@ -283,6 +326,7 @@ func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, peo
 	beast.den_id = den.id
 	beast.kind = record.kind
 	beast.born = record.born
+	beast.starting_rank = starting_rank
 	beast.rank = record.rank
 	beast.hp = record.hp
 	var saved_qi: Variant = record.get("qi", beast.max_qi())
@@ -452,8 +496,11 @@ func strike_target(type: String, id: int, damage: float, day: int, attacker: Var
 	beast.hurt_at = _clock
 	beast_damage.emit(beast.point, losses)
 	if beast.hp <= 0.0:
-		_dens[beast.den_id].beasts.erase(beast)
+		var den: Den = _dens[beast.den_id]
+		den.beasts.erase(beast)
 		_beasts.erase(beast.id)
+		if den.leader_id == beast.id:
+			_choose_fox_leader(den)
 		beast_defeated.emit(beast)
 	elif attacker != null and beast.target == null:
 		beast.target = attacker
@@ -461,6 +508,10 @@ func strike_target(type: String, id: int, damage: float, day: int, attacker: Var
 
 func visible_beast(id: int) -> Beast:
 	return _beasts.get(id)
+
+func is_pack_leader(beast: Beast) -> bool:
+	var den: Den = _dens.get(beast.den_id)
+	return den != null and den.leader_id == beast.id
 
 func animation_time() -> float:
 	return _clock + _time_buffer
@@ -471,22 +522,23 @@ func display_point(beast: Beast) -> Vector2:
 func markers(bounds: Rect2) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for den: Den in _dens.values():
-		var color := Color("bd855c") if den.kind == "bear" else Color("b4c0c6")
+		var color: Color = MARKER_COLORS[den.kind]
 		if den.hp > 0.0 and bounds.has_point(den.point):
-			var name := "Медвежье логово" if den.kind == "bear" else "Волчье логово"
 			result.append({"point": den.point, "type": "den", "id": den.id, "radius": den.territory(),
 				"hit_radius": DEN_HIT_RADIUS, "hp": den.hp, "color": color, "species": den.kind,
-				"count": den.beasts.size(), "label": "%s · %d" % [name, den.beasts.size()],
+				"count": den.beasts.size(), "label": "%s · %d" % [DEN_NAMES[den.kind], den.beasts.size()],
 				"raiding": den.raid_city >= 0})
 		for beast in den.beasts:
 			var point := display_point(beast)
 			if not bounds.has_point(point):
 				continue
 			var cultivation := BEAST_HEART if beast.rank > 0 else ""
+			var is_leader := den.leader_id == beast.id
 			result.append({"point": point, "type": beast.kind, "id": beast.id,
 				"radius": beast.hit_radius(), "hp": beast.hp, "berserk": beast.berserk,
 				"age": _day - beast.born, "cultivation": cultivation, "rank": beast.rank,
-				"color": Color("e26053") if beast.berserk else color, "label": beast.display_name(),
+				"color": Color("e26053") if beast.berserk else color,
+				"label": beast.display_name(is_leader), "is_leader": is_leader,
 				"raiding": den.raid_city >= 0})
 	return result
 
@@ -510,7 +562,7 @@ func _advance_days() -> void:
 			_dens.erase(den.id)
 		for beast in den.beasts:
 			@warning_ignore("integer_division")
-			var rank := mini(30, (_day - beast.born) / CYCLE_DAYS)
+			var rank := mini(30, beast.starting_rank + (_day - beast.born) / CYCLE_DAYS)
 			var old_capacity := beast.max_qi()
 			beast.hp += 7.0 * (rank - beast.rank)
 			beast.rank = rank
@@ -525,23 +577,35 @@ func _add_den(point: Vector2, kind: String, born: int) -> void:
 	den.hp = 475.0 if kind == "bear" else 390.0
 	den.next_birth = born + CYCLE_DAYS
 	_dens[den.id] = den
-	_spawn_beasts(den, born)
+	_spawn_beasts(den, born, FOX_FOUNDER_RANK if kind == "fox" else 0)
 
-func _spawn_beasts(den: Den, born: int) -> void:
-	for count in COHORT_SIZE:
+func _spawn_beasts(den: Den, born: int, founder_rank := 0) -> void:
+	for index in COHORT_SIZE:
 		var beast := Beast.new()
 		beast.id = _next_beast
 		_next_beast += 1
 		beast.den_id = den.id
 		beast.kind = den.kind
 		beast.born = born
+		beast.starting_rank = founder_rank if index == 0 else 0
+		beast.rank = beast.starting_rank
 		beast.hp = beast.max_hp()
+		beast.qi = beast.max_qi()
 		beast.point = _roam_point(den.point, minf(den.territory(), 28.0))
 		beast.previous = beast.point
 		beast.search_at = _clock + _random.randf_range(0.0, 1.0)
 		beast.attack_at = _clock + _random.randf_range(0.0, 1.6)
 		den.beasts.append(beast)
 		_beasts[beast.id] = beast
+	if den.kind == "fox" and den.leader_id == -1:
+		_choose_fox_leader(den)
+
+func _choose_fox_leader(den: Den) -> void:
+	var leader: Beast
+	for beast in den.beasts:
+		if leader == null or beast.rank > leader.rank or (beast.rank == leader.rank and beast.id < leader.id):
+			leader = beast
+	den.leader_id = leader.id if leader != null else -1
 
 func _destroy_den(den: Den, day: int) -> void:
 	_stop_raid(den)

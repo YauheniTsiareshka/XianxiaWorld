@@ -709,7 +709,7 @@ func inspection_at(cursor: Vector2) -> Dictionary:
 			if absf(offset.x) <= width * 0.60 and absf(offset.y) <= 0.73:
 				return marker
 			continue
-		if marker.type == "wolf" or marker.type == "bear":
+		if marker.type in Wildlife.SPECIES:
 			if not wildlife_sprites.frames.has(marker.type) and offset.length_squared() < 0.8 * 0.8:
 				var beast := simulation.wildlife.visible_beast(marker.id)
 				if beast != null:
@@ -734,7 +734,7 @@ func resident_inspection(person: TownResident) -> Dictionary:
 	return result
 
 func beast_inspection(beast: Wildlife.Beast) -> Dictionary:
-	return {"type": beast.kind, "label": beast.display_name(), "rank": beast.rank,
+	return {"type": beast.kind, "label": beast.display_name(simulation.wildlife.is_pack_leader(beast)), "rank": beast.rank,
 		"technique": Wildlife.BEAST_HEART, "hp": beast.hp, "max_hp": beast.max_hp(),
 		"qi": beast.qi, "max_qi": beast.max_qi()}
 

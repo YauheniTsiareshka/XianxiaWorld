@@ -28,7 +28,7 @@ const DUEL_KNOWLEDGE := 10.0
 const WORLD_EVENT_LIMIT := 150
 const STRIKE_WINDUP := 0.28
 const COMBAT_VISUAL_LIFETIME := 0.74
-const COMBAT_CUES := [&"windup", &"duel_cast", &"duel_impact", &"beast_windup", &"slash", &"pulse",
+const COMBAT_CUES := [&"windup", &"npc_cast", &"npc_projectile", &"npc_impact", &"npc_guard", &"npc_teleport", &"beast_windup", &"slash", &"pulse",
 	&"impact", &"qi_impact", &"hero_impact", &"hero_qi_impact", &"training_hit"]
 const SAVE_FIELDS := [
 	"elapsed", "hero_point", "hero_meditating", "meditation_ability", "hero_greeted", "hero_notice",
@@ -72,6 +72,16 @@ var guard_counterattacks: Array[Dictionary] = []
 var world_events: Array[String] = []
 var world_events_revision := 0
 var pending_strikes: Dictionary[TownResident, Dictionary] = {}
+var resident_fights: Dictionary[TownResident, ResidentFight] = {}
+
+class ResidentFight:
+	var abilities := HeroAbilities.new()
+	var target: Variant
+	var hit := Callable()
+	var duel := false
+	var last_at := 0.0
+	var cast_cue := {}
+	var projectile_cues := {}
 var combat_visuals: Array[Dictionary] = []
 var hero_hurt_at := -INF
 var hero_hurt_direction := Vector2.ZERO
@@ -142,6 +152,9 @@ func initialize_region(population: Society, shops: Market, animals: Wildlife) ->
 	animals.beast_defeated.connect(add_beast_remains)
 	animals.attack_started.connect(record_beast_windup)
 	population.setup(town, shops, animals, is_regional_land, queue_resident_strike, combat_status, int(seed), building_interiors)
+	population.npc_attack = queue_npc_attack
+	population.npc_guard_bonus = resident_guard_bonus
+	population.npc_escape = try_resident_escape
 	population.event_recorded.connect(record_world_event)
 	population.combat_visual.connect(record_combat_visual)
 
@@ -183,8 +196,8 @@ func restore_state(state: Variant) -> bool:
 	var saved_job: Variant = fields.get("herb_contract_kind", Market.default_saved_job(fields.herb_contract))
 	if not saved_job is int or saved_job < Market.Job.COMMON or saved_job > Market.Job.LEGACY:
 		return false
-	var saved_materials: Variant = state.get("beast_materials", BeastLoot.empty())
-	if not TownResident.valid_stack(saved_materials, BeastLoot.NAMES.size()):
+	var saved_materials: Variant = BeastLoot.restore_stack(state.get("beast_materials", BeastLoot.empty()))
+	if saved_materials == null:
 		return false
 	var opponent_index: Variant = state.get("duel_opponent")
 	if not opponent_index is int or opponent_index < -1:
@@ -215,7 +228,7 @@ func restore_state(state: Variant) -> bool:
 			return false
 	Snapshot.apply(self, fields, SAVE_FIELDS)
 	herb_contract_kind = saved_job
-	beast_materials = saved_materials.duplicate()
+	beast_materials = saved_materials
 	clear_combat_visuals()
 	world_events.assign(saved_events)
 	world_events_revision += 1
@@ -233,9 +246,17 @@ func restore_state(state: Variant) -> bool:
 	if town != null:
 		if not state.get("black_crane_layout", false):
 			migrate_black_crane_layout()
-		hero_point = clear_city_obstacle(hero_point)
+		hero_point = clear_map_obstacle(hero_point)
 		for person in residents:
-			person.point = clear_city_obstacle(person.point)
+			person.point = clear_map_obstacle(person.point)
+			var from := person.point
+			for index in range(person.path_index, person.path.size()):
+				var waypoint := person.path[index]
+				if terrain.river_crossed(from, waypoint):
+					society.set_route(person, person.path.slice(person.path_index))
+					break
+				from = waypoint
+		society.index_gate_traffic()
 		society.plants = society.plants.filter(func(plant: Dictionary) -> bool: return town.city_at(plant.point) < 0)
 		bind_combat()
 	return true
@@ -298,11 +319,13 @@ func credit_recorded_duel_wins() -> void:
 		if gained > 0.0:
 			world_events[index] += " Начислено +%s познания (%s)." % [knowledge_amount_text(gained), Cultivation.MANUALS[hero.active_manual].name]
 
-func clear_city_obstacle(point: Vector2) -> Vector2:
-	if not town.wall_at(point, FOOT_RADIUS) and not town.statue_base_at(point, FOOT_RADIUS):
+func clear_map_obstacle(point: Vector2) -> Vector2:
+	var in_river := terrain.river_crossed(point, point)
+	if not in_river and not town.wall_at(point, FOOT_RADIUS) and not town.statue_base_at(point, FOOT_RADIUS):
 		return point
 	var sample_tile := func(tile: Vector2i) -> int: return terrain.generate_area(tile, Vector2i.ONE)[0]
-	for step in range(1, 9):
+	var steps := 24 if in_river else 8
+	for step in range(1, steps + 1):
 		for angle in 16:
 			var nearby := point + Vector2.from_angle(angle * TAU / 16.0) * (step * 0.35)
 			if has_solid_ground(nearby, sample_tile):
@@ -357,6 +380,7 @@ func advance(delta: float, talking_to: TownResident = null) -> void:
 			if hero.rank > previous_rank:
 				record_world_event("Ты достиг ступени «%s»." % hero.title())
 	if town != null:
+		advance_resident_fights()
 		society.advance(delta, elapsed, talking_to)
 		wildlife.advance(delta, day)
 		for counter in guard_counterattacks:
@@ -364,7 +388,10 @@ func advance(delta: float, talking_to: TownResident = null) -> void:
 		guard_counterattacks.clear()
 		advance_duel()
 		resolve_resident_strikes()
-	while not combat_visuals.is_empty() and elapsed - float(combat_visuals.front().at) > COMBAT_VISUAL_LIFETIME:
+	while not combat_visuals.is_empty():
+		var first := combat_visuals.front() as Dictionary
+		if elapsed - float(first.at) <= maxf(COMBAT_VISUAL_LIFETIME, first.get("duration", 0.0)):
+			break
 		combat_visuals.pop_front()
 	if recover_hero_at >= 0.0 and elapsed >= recover_hero_at:
 		recover_hero_at = -1.0
@@ -388,18 +415,24 @@ func record_world_event(message: String) -> void:
 
 func clear_combat_visuals() -> void:
 	pending_strikes.clear()
+	for actor: TownResident in resident_fights.keys():
+		clear_resident_fight(actor, resident_fights[actor])
 	combat_visuals.clear()
 	hero_hurt_at = -INF
 	hero_hurt_direction = Vector2.ZERO
 	hero_strike_at = -INF
 	hero_strike_direction = Vector2.ZERO
 
-func record_combat_visual(from: Vector2, to: Vector2, kind: StringName, amount: float) -> void:
+func record_combat_visual(from: Vector2, to: Vector2, kind: StringName, amount: float, duration := 0.0, actor: TownResident = null) -> Dictionary:
 	if combat_visuals.size() >= 256:
 		combat_visuals.pop_front()
-	combat_visuals.append({"from": from, "to": to, "kind": kind, "amount": amount, "at": elapsed})
+	var cue := {"from": from, "to": to, "kind": kind, "amount": amount, "at": elapsed, "duration": duration}
+	if actor != null:
+		cue.actor = actor
+	combat_visuals.append(cue)
 	if kind in COMBAT_CUES:
 		combat_detected.emit(from, to)
+	return cue
 
 func record_beast_windup(from: Vector2, to: Vector2) -> void:
 	record_combat_visual(from, to, &"beast_windup", 0.0)
@@ -407,14 +440,17 @@ func record_beast_windup(from: Vector2, to: Vector2) -> void:
 func queue_resident_strike(attacker: TownResident, damage: float, reach: float, duel := false) -> void:
 	if hero.hp <= 0.0 or not attacker.alive or pending_strikes.has(attacker):
 		return
-	var ability := -1
-	if duel and attacker.cultivation != null and attacker.cultivation.active_manual >= 0:
-		ability = Cultivation.ability_id(attacker.cultivation.active_manual, Cultivation.AbilityType.ATTACK)
+	if attacker.cultivation != null:
+		var name := attacker.person_name if duel else "Бандит " + attacker.person_name
+		var hit := func(amount: float, source: Vector2) -> void:
+			receive_region_hit(amount, source, false, duel, name)
+		queue_npc_attack(attacker, &"hero", damage, reach, hit, duel)
+		return
 	var release := elapsed + STRIKE_WINDUP
 	attacker.show_strike(hero_point, release)
 	attacker.moving = false
-	pending_strikes[attacker] = {"at": release, "damage": damage, "reach": reach, "duel": duel, "ability": ability}
-	record_combat_visual(attacker.point, hero_point, &"duel_cast" if ability >= 0 else &"windup", float(maxi(0, ability)))
+	pending_strikes[attacker] = {"at": release, "damage": damage, "reach": reach, "duel": duel}
+	record_combat_visual(attacker.point, hero_point, &"windup", 0.0)
 
 func resolve_resident_strikes() -> void:
 	for attacker: TownResident in pending_strikes.keys():
@@ -431,9 +467,219 @@ func resolve_resident_strikes() -> void:
 			continue
 		if not strike.duel and not society.bandit_strike_clear(attacker.point, hero_point):
 			continue
-		record_combat_visual(attacker.point, hero_point, &"duel_impact" if strike.ability >= 0 else &"slash", float(maxi(0, strike.ability)))
+		record_combat_visual(attacker.point, hero_point, &"slash", 0.0)
 		var attacker_name := attacker.person_name if strike.duel else "Бандит " + attacker.person_name
 		receive_region_hit(strike.damage, attacker.point, false, strike.duel, attacker_name)
+	advance_resident_fights()
+
+func queue_npc_attack(actor: TownResident, target: Variant, _damage: float, _reach: float, hit: Callable, duel := false) -> bool:
+	var cultivation := actor.cultivation
+	var point := resident_target_point(target)
+	if not actor.alive or cultivation == null or not point.is_finite() or not hit.is_valid():
+		return false
+	var fight := resident_fight(actor)
+	var combat := fight.abilities
+	if combat.casting >= 0 or not combat.projectiles.is_empty():
+		return false
+	var distance := actor.point.distance_to(point)
+	var direction := actor.point.direction_to(point)
+	if direction.is_zero_approx():
+		direction = Vector2.DOWN
+	fight.target = target
+	fight.hit = hit
+	fight.duel = duel
+	var ability := resident_combat_choice(actor, combat, distance)
+	if ability >= 0 and combat.begin(cultivation, ability, actor.point, false,
+			-direction if Cultivation.ability_kind(ability) == Cultivation.AbilityType.MOVEMENT else direction).is_empty():
+		actor.show_strike(point, elapsed + combat.cast_remaining)
+		actor.moving = false
+		fight.cast_cue = record_combat_visual(actor.point, point, &"npc_cast", float(ability), combat.cast_remaining, actor)
+		return true
+	if distance > HeroAbilities.BASIC_ATTACK_RANGE or not combat.fire_basic_attack(cultivation, actor.point, direction, false):
+		return false
+	actor.show_strike(point, elapsed)
+	return true
+
+func resident_combat_choice(actor: TownResident, combat: HeroAbilities, distance: float) -> int:
+	var cultivation := actor.cultivation
+	if cultivation.active_manual < 0:
+		return -1
+	var threatened := elapsed - actor.hurt_at <= 1.8
+	if threatened and distance < 6.0 and cultivation.qi < cultivation.max_qi() * 0.35:
+		var move := Cultivation.ability_id(cultivation.active_manual, Cultivation.AbilityType.MOVEMENT)
+		if combat.cast_requirement(cultivation, move, actor.point, false).is_empty():
+			return move
+	if threatened and distance <= HeroAbilities.BASIC_ATTACK_RANGE and combat.guard_remaining <= 0.0:
+		var guard := Cultivation.ability_id(cultivation.active_manual, Cultivation.AbilityType.DEFENCE)
+		if combat.cast_requirement(cultivation, guard, actor.point, false).is_empty():
+			return guard
+	var attack := Cultivation.ability_id(cultivation.active_manual, Cultivation.AbilityType.ATTACK)
+	if cultivation.knows_ability(attack) and distance <= cultivation.ability_range(attack):
+		return attack
+	return -1
+
+func resident_fight(actor: TownResident) -> ResidentFight:
+	if resident_fights.has(actor):
+		return resident_fights[actor]
+	var fight := ResidentFight.new()
+	fight.last_at = elapsed
+	var combat := fight.abilities
+	combat.region_targets = resident_ability_target.bind(actor)
+	combat.region_damage = resident_ability_damage.bind(actor)
+	combat.region_strike = resident_projectile_hit.bind(actor)
+	combat.projectile_launched.connect(show_resident_projectile.bind(actor))
+	combat.projectile_ended.connect(hide_resident_projectile.bind(actor))
+	combat.skill_impact.connect(show_resident_skill_impact)
+	combat.guard_applied.connect(show_resident_guard.bind(actor))
+	combat.teleported.connect(show_resident_teleport)
+	resident_fights[actor] = fight
+	return fight
+
+func resident_target_point(target: Variant) -> Vector2:
+	if target is Wildlife.Beast:
+		return target.point if wildlife.visible_beast(target.id) == target else Vector2.INF
+	if target is Dictionary:
+		return wildlife.den_point(target.id)
+	return wildlife_target_position(target)
+
+func resident_ability_target(point: Vector2, reach: float, actor: TownResident) -> Dictionary:
+	var target := resident_target_point(resident_fights[actor].target)
+	return {"point": target} if target.is_finite() and point.distance_to(target) <= reach else {}
+
+func resident_ability_damage(_target: Dictionary, damage: float, actor: TownResident) -> String:
+	hit_resident_target(actor, resident_fights[actor], damage)
+	return "Попадание"
+
+func resident_projectile_hit(from: Vector2, to: Vector2, radius: float, damage: float, actor: TownResident) -> Dictionary:
+	var fight := resident_fights[actor]
+	var point := resident_target_point(fight.target)
+	if not point.is_finite():
+		return {}
+	var contact := Geometry2D.get_closest_point_to_segment(point, from, to)
+	var hit_radius := radius
+	if fight.target is Wildlife.Beast:
+		hit_radius += fight.target.hit_radius()
+	elif fight.target is Dictionary:
+		hit_radius += Wildlife.DEN_HIT_RADIUS
+	if contact.distance_squared_to(point) > hit_radius * hit_radius:
+		return {}
+	hit_resident_target(actor, fight, damage)
+	return {"point": contact, "notice": "Попадание"}
+
+func hit_resident_target(actor: TownResident, fight: ResidentFight, damage: float) -> void:
+	var target: Variant = fight.target
+	fight.hit.call(damage, actor.point)
+	if target is TownResident and not target.alive:
+		grant_victory_knowledge(actor.cultivation, target.cultivation.rank if target.cultivation != null else 0, DUEL_KNOWLEDGE)
+	elif target is Wildlife.Beast and target.hp <= 0.0:
+		grant_victory_knowledge(actor.cultivation, target.rank, 10.0 if target.kind == "bear" else 8.0)
+	elif target is StringName and target == &"hero" and not fight.duel and hero.hp <= 0.0:
+		grant_victory_knowledge(actor.cultivation, hero.rank if hero.active_manual >= 0 else 0, DUEL_KNOWLEDGE)
+
+func advance_resident_fights() -> void:
+	for actor: TownResident in resident_fights.keys():
+		var fight: ResidentFight = resident_fights.get(actor)
+		if fight == null:
+			continue
+		if not actor.alive:
+			clear_resident_fight(actor, fight)
+			continue
+		if fight.duel and actor != duel_opponent:
+			cancel_resident_target(fight)
+		if elapsed <= fight.last_at:
+			continue
+		var combat := fight.abilities
+		var delta := elapsed - fight.last_at
+		fight.last_at = elapsed
+		if combat.casting >= 0 and not resident_target_point(fight.target).is_finite():
+			combat.cancel()
+		combat.advance(delta, actor.cultivation, actor.point, false, resident_teleport_landing.bind(actor))
+		for shot: HeroAbilities.Projectile in fight.projectile_cues:
+			fight.projectile_cues[shot].at = elapsed - (shot.duration - shot.remaining)
+		if combat.casting < 0 and not fight.cast_cue.is_empty():
+			combat_visuals.erase(fight.cast_cue)
+			fight.cast_cue = {}
+		move_teleporting_resident(actor, combat.teleport_destination)
+		if not combat.ability_in_progress() and combat.projectiles.is_empty() and combat.guard_remaining <= 0.0 \
+				and combat.basic_cooldown <= 0.0 and combat.ability_cooldowns.count(0.0) == combat.ability_cooldowns.size():
+			clear_resident_fight(actor, fight)
+
+func clear_resident_fight(actor: TownResident, fight: ResidentFight) -> void:
+	cancel_resident_target(fight)
+	resident_fights.erase(actor)
+
+func cancel_resident_target(fight: ResidentFight) -> void:
+	combat_visuals.erase(fight.cast_cue)
+	for cue: Dictionary in fight.projectile_cues.values():
+		combat_visuals.erase(cue)
+	fight.cast_cue = {}
+	fight.projectile_cues.clear()
+	fight.abilities.cancel()
+	fight.abilities.projectiles.clear()
+	fight.target = null
+	fight.hit = Callable()
+	fight.duel = false
+
+func resident_guard_bonus(actor: TownResident) -> float:
+	var fight: ResidentFight = resident_fights.get(actor)
+	return 0.0 if fight == null else fight.abilities.guard_bonus
+
+func try_resident_escape(actor: TownResident, previous_hp: float, threat: Vector2) -> void:
+	if actor.cultivation == null or not actor.cultivation.knows_ability(Cultivation.WATER_ESCAPE) or not threat.is_finite():
+		return
+	var fight := resident_fight(actor)
+	if fight.abilities.try_escape(actor.cultivation, actor.point, threat, previous_hp, resident_teleport_landing.bind(actor)):
+		move_teleporting_resident(actor, fight.abilities.teleport_destination)
+
+func resident_teleport_landing(from: Vector2, direction: Vector2, distance: float, actor: TownResident) -> Vector2:
+	var arena := town.arenas[duel_city].grow(-0.3) if actor == duel_opponent else Rect2()
+	while distance >= 0.5:
+		var proposed := from + direction * distance
+		if arena.has_area() and not arena.has_point(proposed):
+			distance -= 0.5
+			continue
+		var point := teleport_landing(from, direction, distance)
+		if not point.is_finite():
+			return Vector2.INF
+		if society.cultivation_seat_is_open(actor, point) and (not arena.has_area() or arena.has_point(point)):
+			return point
+		distance = from.distance_to(point) - 0.5
+	return Vector2.INF
+
+func move_teleporting_resident(actor: TownResident, destination: Vector2) -> void:
+	if not destination.is_finite() or not actor.alive:
+		return
+	var previous := actor.point
+	actor.point = destination
+	actor.path.clear()
+	actor.path_index = 0
+	actor.strike_at = elapsed
+	actor.reset_walk_recovery()
+	society.update_body_cell(actor, previous)
+
+func show_resident_projectile(shot: HeroAbilities.Projectile, actor: TownResident) -> void:
+	var from := shot.origin - HeroAbilities.PROJECTILE_OFFSET
+	var to := from + shot.direction * shot.speed * shot.duration
+	var ability := -1
+	if shot.kind == HeroAbilities.ProjectileKind.WAVE:
+		ability = HeroAbilities.QI_WAVE
+	elif shot.kind == HeroAbilities.ProjectileKind.WATER_WAVE:
+		ability = Cultivation.WATER_ATTACK
+	resident_fights[actor].projectile_cues[shot] = record_combat_visual(from, to, &"npc_projectile", float(ability), shot.duration)
+
+func hide_resident_projectile(shot: HeroAbilities.Projectile, actor: TownResident) -> void:
+	var fight := resident_fights[actor]
+	combat_visuals.erase(fight.projectile_cues.get(shot, {}))
+	fight.projectile_cues.erase(shot)
+
+func show_resident_skill_impact(ability: int, point: Vector2) -> void:
+	record_combat_visual(Vector2.INF, point, &"npc_impact", float(ability))
+
+func show_resident_guard(ability: int, duration: float, actor: TownResident) -> void:
+	record_combat_visual(actor.point, actor.point, &"npc_guard", float(ability), duration, actor)
+
+func show_resident_teleport(from: Vector2, to: Vector2, ability: int) -> void:
+	record_combat_visual(from, to, &"npc_teleport", float(ability), HeroAbilities.TELEPORT_DURATION)
 
 func show_hero_impact(source: Vector2, damage := 0.0, kind := &"hero_impact") -> void:
 	hero_hurt_at = elapsed
@@ -806,6 +1052,8 @@ func advance_duel() -> void:
 			hero_notice = "Ты победил в поединке. " + victory_knowledge_text(reward)
 		else:
 			hero_notice = "Ты уступил в поединке."
+			if hero.hp <= 1.0 and duel_opponent.health() > 1.0:
+				grant_victory_knowledge(duel_opponent.cultivation, hero.rank if hero.active_manual >= 0 else 0, DUEL_KNOWLEDGE)
 		record_world_event(duel_opponent.person_name + " · " + hero_notice)
 		finish_duel()
 		return
@@ -832,6 +1080,8 @@ func duel_blocks_step(from: Vector2, to: Vector2) -> bool:
 func finish_duel() -> void:
 	if duel_opponent != null:
 		pending_strikes.erase(duel_opponent)
+		if resident_fights.has(duel_opponent):
+			cancel_resident_target(resident_fights[duel_opponent])
 		duel_opponent.task = &"idle"
 		duel_opponent.path.clear()
 		duel_opponent.path_index = 0
@@ -857,12 +1107,14 @@ func wildlife_target_position(target: Variant) -> Vector2:
 func wildlife_hit_target(target: Variant, damage: float, source: Vector2) -> void:
 	if target is StringName and target == &"hero":
 		var beast := wildlife.beast_at(source, 1.0)
-		var name := "Медведь" if beast.get("type") == "bear" else ("Волк" if beast.get("type") == "wolf" else "Дикий зверь")
+		var name: String = Wildlife.SPECIES_NAMES.get(beast.get("type"), "Дикий зверь")
 		receive_region_hit(damage, source, true, false, name)
 	elif target is TownResident:
-		if target.paid_guard:
+		if target.paid_guard and target.cultivation == null:
 			queue_guard_counterattack(source, target.strength() * 0.3, target)
 		society.damage_person(target, damage, true, false, "", source)
+		if target.alive and target.cultivation != null and not target.meditating and not target.cultivation.breaking_through():
+			queue_guard_counterattack(source, target.strength() * 0.3, target)
 
 func wildlife_hit_city(city: int, damage: float, source: Vector2) -> void:
 	var defender := society.closest_person(source, 35.0, func(person: TownResident) -> bool: return person.home_city == city)
@@ -875,6 +1127,12 @@ func wildlife_hit_city(city: int, damage: float, source: Vector2) -> void:
 func queue_guard_counterattack(source: Vector2, damage: float, guard: TownResident = null) -> void:
 	var beast := wildlife.beast_at(source, 1.0)
 	if not beast.is_empty():
+		if guard != null and guard.cultivation != null:
+			var enemy := wildlife.visible_beast(beast.id)
+			if enemy != null:
+				queue_npc_attack(guard, enemy, damage, HeroAbilities.BASIC_ATTACK_RANGE, func(amount: float, _from: Vector2) -> void:
+					wildlife.strike_target(enemy.kind, enemy.id, amount, floori(elapsed / SECONDS_PER_DAY), guard))
+			return
 		guard_counterattacks.append({"type": beast.type, "id": beast.id, "damage": damage})
 		if guard != null:
 			society.show_strike(guard, source, guard.point.distance_to(source) > 2.7)
@@ -993,7 +1251,10 @@ func add_beast_remains(beast: Wildlife.Beast) -> void:
 	body.beast_materials = BeastLoot.drops(beast.kind, beast.rank)
 
 func gain_victory_knowledge(opponent_rank: int, base := DUEL_KNOWLEDGE) -> float:
-	return hero.gain_knowledge(clampf(base + (opponent_rank - hero.rank) * 2.0, 2.0, 20.0))
+	return grant_victory_knowledge(hero, opponent_rank, base)
+
+static func grant_victory_knowledge(cultivator: Cultivation, opponent_rank: int, base: float) -> float:
+	return cultivator.gain_knowledge(clampf(base + (opponent_rank - cultivator.rank) * 2.0, 2.0, 20.0))
 
 func record_outdoor_victory(opponent: String, rank: int, base: float) -> String:
 	var learned := gain_victory_knowledge(rank, base)

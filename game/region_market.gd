@@ -13,6 +13,8 @@ const HUNT_PRICES := {
 	BeastLoot.Item.WOLF_FANG: 25,
 	BeastLoot.Item.BEAR_HIDE: 80,
 	BeastLoot.Item.BEAR_FANG: 45,
+	BeastLoot.Item.FOX_HIDE: 50,
+	BeastLoot.Item.FOX_FANG: 20,
 }
 const CORE_PILL_CITY := 1
 const FOUNDATION_PILL_CITY := 1

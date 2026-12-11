@@ -7,6 +7,7 @@ enum Ground { DEEP_WATER, SHALLOW_WATER, BEACH, SNOW, HIGHLANDS, FOREST, BAMBOO,
 enum Feature { TREE, BAMBOO, ROCK, REEDS, PALM }
 
 const WorldData = preload("res://world_data.gd")
+const RegionStreams = preload("res://region17_streams.gd")
 const BIOME_GROUND := {
 	"snow": Ground.SNOW, "highlands": Ground.HIGHLANDS, "forest": Ground.FOREST,
 	"bamboo": Ground.BAMBOO, "plains": Ground.PLAINS, "steppe": Ground.STEPPE,
@@ -24,6 +25,7 @@ var regions: Array[Dictionary] = []
 var shore_segments: Array[Rect2] = []
 var terrain_noise := FastNoiseLite.new()
 var detail_noise := FastNoiseLite.new()
+var streams: RegionStreams
 var key: int
 
 func _init(world: Dictionary) -> void:
@@ -41,12 +43,18 @@ func _init(world: Dictionary) -> void:
 		for vertex in polygon:
 			bounds = bounds.expand(vertex)
 		regions.append({"points": polygon, "bounds": bounds, "ground": BIOME_GROUND[region.biome]})
+		if str(world.seed) == RegionStreams.WORLD_SEED and int(region.id) == RegionStreams.REGION_ID:
+			streams = RegionStreams.new(detail_noise)
 
 func generate_chunk(coordinate: Vector2i) -> PackedByteArray:
 	return generate_area(coordinate * CHUNK_SIZE, Vector2i(CHUNK_SIZE, CHUNK_SIZE))
 
 func generate_area(origin: Vector2i, dimensions: Vector2i) -> PackedByteArray:
-	var bounds := Rect2(Vector2(origin), Vector2(dimensions)).grow(SHORE_WARP + SHOAL)
+	var area := Rect2(Vector2(origin), Vector2(dimensions))
+	var bounds := area.grow(SHORE_WARP + SHOAL)
+	var river_segments: Array[RegionStreams.Segment] = []
+	if streams != null:
+		river_segments = streams.segments_near(area)
 	var nearby_regions: Array[Dictionary] = []
 	for region in regions:
 		if bounds.intersects(region.bounds):
@@ -74,10 +82,24 @@ func generate_area(origin: Vector2i, dimensions: Vector2i) -> PackedByteArray:
 					ground = Ground.SHALLOW_WATER
 				else:
 					ground = Ground.WET_SAND if distance < WET_SAND_WIDTH * WET_SAND_WIDTH else Ground.BEACH
+			if ground >= Ground.BEACH and not river_segments.is_empty():
+				var edge := streams.edge_distance(point, river_segments)
+				if edge < 0.0:
+					ground = Ground.SHALLOW_WATER
+				elif edge < RegionStreams.WET_BANK_WIDTH:
+					ground = Ground.WET_SAND
+				elif edge < RegionStreams.BANK_WIDTH and ground != Ground.WET_SAND:
+					ground = Ground.BEACH
 			var tone := clampi(floori(2.0 + land_noise * 3.2 + detail_noise.get_noise_2dv(point) * 1.1), 0, 3)
 			var variant := tone * 2 + (tile_hash(tile) & 1)
 			cells[y * dimensions.x + x] = ground * VARIANTS + variant
 	return cells
+
+func river_at(point: Vector2, margin: float = 0.0) -> bool:
+	return streams != null and streams.bank_contains(point, margin)
+
+func river_crossed(from: Vector2, to: Vector2) -> bool:
+	return streams != null and from.is_finite() and to.is_finite() and streams.water_crossed(from, to)
 
 func ground_at(point: Vector2, nearby_regions: Array[Dictionary]) -> int:
 	for region in nearby_regions:
