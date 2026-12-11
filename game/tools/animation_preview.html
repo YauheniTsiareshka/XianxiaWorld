@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Галерея анимаций — Сянся Ворлд</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      background: #10191c;
+      color: #eef0e5;
+      --panel: #18272a;
+      --border: #3a504b;
+      --muted: #abc0b7;
+      --jade: #9ce3c8;
+      --brass: #dfc79e;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1330px; margin: auto; padding: 48px 34px 68px; }
+    header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font: 500 clamp(31px, 5vw, 58px)/1.08 Georgia, serif; margin: 0 0 8px; }
+    p { margin: 0; }
+    header p { color: var(--muted); }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; margin: 21px 0; }
+    .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .group + .group { margin-left: auto; }
+    button {
+      font: inherit;
+      font-size: .86rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      color: inherit;
+      background: #1d2b2e;
+      cursor: pointer;
+    }
+    button:hover, button:focus-visible { border-color: var(--brass); }
+    button[aria-pressed="true"] { border-color: #6ea991; background: #254439; color: var(--jade); }
+    #play { min-width: 102px; }
+    #grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+    article { overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    article[hidden] { display: none; }
+    .stage {
+      position: relative;
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: #121b1c;
+    }
+    .stage:focus-visible { outline: 2px solid var(--brass); outline-offset: -2px; }
+    .stage:hover .replay, .stage:focus-visible .replay { opacity: 1; }
+    canvas { display: block; width: 100%; aspect-ratio: 16 / 9; image-rendering: pixelated; }
+    .replay {
+      position: absolute;
+      right: 9px;
+      bottom: 9px;
+      padding: 3px 8px;
+      opacity: 0;
+      border: 1px solid #6c8374;
+      border-radius: 4px;
+      background: #142124ed;
+      color: var(--jade);
+    }
+    .meta { padding: 12px 14px 14px; }
+    h2 { margin: 0; color: var(--brass); font-size: 1.03rem; font-weight: 600; }
+    .meta p { margin-top: 2px; color: var(--muted); font-size: .82rem; }
+    #error { color: #ffc0a5; }
+    @media (max-width: 930px) { #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 590px) {
+      main { padding: 28px 16px 40px; }
+      #grid { grid-template-columns: 1fr; }
+      .group + .group { margin-left: 0; }
+      .toolbar { gap: 10px; }
+    }
+    @media (hover: none) { .replay { opacity: 1; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Галерея анимаций</h1>
+      <p>Сянся Ворлд · кадры из игры</p>
+    </div>
+  </header>
+  <div class="toolbar">
+    <div id="filters" class="group" role="group" aria-label="Раздел галереи">
+      <button type="button" data-filter="Все" aria-pressed="true">Все</button>
+      <button type="button" data-filter="Персонажи" aria-pressed="false">Персонажи</button>
+      <button type="button" data-filter="Медитация" aria-pressed="false">Медитация</button>
+      <button type="button" data-filter="Прорывы" aria-pressed="false">Прорывы</button>
+      <button type="button" data-filter="Дикие звери" aria-pressed="false">Дикие звери</button>
+      <button type="button" data-filter="Умения" aria-pressed="false">Умения</button>
+    </div>
+    <div class="group" role="group" aria-label="Воспроизведение">
+      <button type="button" id="play">Пауза</button>
+      <button type="button" data-rate="0.5" aria-pressed="false" aria-label="Скорость вдвое медленнее">×0,5</button>
+      <button type="button" data-rate="1" aria-pressed="true" aria-label="Обычная скорость">×1</button>
+    </div>
+  </div>
+  <p id="error" role="alert" hidden>Не удалось открыть кадры анимации.</p>
+  <div id="grid"></div>
+  <noscript>Для показа анимаций нужно включить JavaScript.</noscript>
+</main>
+<script id="animation-data" type="application/json">__ANIMATION_PREVIEW_DATA__</script>
+<script>
+  "use strict";
+  const data = JSON.parse(document.getElementById("animation-data").textContent);
+  const grid = document.getElementById("grid");
+  const play = document.getElementById("play");
+  const rates = document.querySelectorAll("[data-rate]");
+  const filters = document.querySelectorAll("[data-filter]");
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const cards = [];
+  let playing = !reducedMotion;
+  let rate = 1;
+  let lastTime = performance.now();
+
+  function showFrame(card) {
+    if (!card.ready) return;
+    const frame = Math.floor(card.time * data.fps) % card.clip.frames;
+    if (frame === card.frame) return;
+    const x = (frame % data.columns) * data.width;
+    const y = Math.floor(frame / data.columns) * data.height;
+    card.context.drawImage(card.image, x, y, data.width, data.height, 0, 0, data.width, data.height);
+    card.frame = frame;
+  }
+
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const card = cards[Number(entry.target.dataset.index)];
+      card.onScreen = entry.isIntersecting;
+      if (card.onScreen) showFrame(card);
+    }
+  });
+
+  function addClip(clip, index) {
+    const element = document.createElement("article");
+    const stage = document.createElement("button");
+    const canvas = document.createElement("canvas");
+    const replay = document.createElement("span");
+    const meta = document.createElement("div");
+    const heading = document.createElement("h2");
+    const description = document.createElement("p");
+    stage.type = "button";
+    stage.className = "stage";
+    stage.setAttribute("aria-label", "Повторить анимацию «" + clip.title + "»");
+    replay.className = "replay";
+    replay.textContent = "Повторить";
+    replay.setAttribute("aria-hidden", "true");
+    canvas.width = data.width;
+    canvas.height = data.height;
+    canvas.setAttribute("aria-hidden", "true");
+    stage.append(canvas, replay);
+    meta.className = "meta";
+    heading.textContent = clip.title;
+    description.textContent = clip.caption;
+    meta.append(heading, description);
+    element.append(stage, meta);
+    element.dataset.index = index;
+    grid.append(element);
+
+    const image = new Image();
+    const card = {
+      clip, element, image, context: canvas.getContext("2d"),
+      time: reducedMotion ? 0 : (index * 0.31) % (clip.frames / data.fps),
+      frame: -1, ready: false, onScreen: false
+    };
+    cards.push(card);
+    image.onload = () => {
+      card.ready = true;
+      showFrame(card);
+    };
+    image.onerror = () => { document.getElementById("error").hidden = false; };
+    image.src = clip.image;
+    stage.addEventListener("click", () => {
+      card.time = 0;
+      showFrame(card);
+      setPlaying(true);
+    });
+    observer.observe(element);
+  }
+
+  function setPlaying(next) {
+    playing = next;
+    play.textContent = playing ? "Пауза" : "Смотреть";
+  }
+
+  function tick(now) {
+    const delta = Math.min(0.10, (now - lastTime) / 1000);
+    lastTime = now;
+    if (playing) {
+      for (const card of cards) {
+        if (!card.onScreen || !card.ready) continue;
+        card.time = (card.time + delta * rate) % (card.clip.frames / data.fps);
+        showFrame(card);
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  data.clips.forEach(addClip);
+  setPlaying(playing);
+  play.addEventListener("click", () => setPlaying(!playing));
+  for (const button of rates) {
+    button.addEventListener("click", () => {
+      rate = Number(button.dataset.rate);
+      for (const option of rates) option.setAttribute("aria-pressed", String(option === button));
+    });
+  }
+  for (const button of filters) {
+    button.addEventListener("click", () => {
+      const section = button.dataset.filter;
+      for (const option of filters) option.setAttribute("aria-pressed", String(option === button));
+      for (const card of cards) card.element.hidden = section !== "Все" && card.clip.category !== section;
+    });
+  }
+  requestAnimationFrame(tick);
+</script>
+</body>
+</html>

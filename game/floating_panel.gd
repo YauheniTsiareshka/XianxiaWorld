@@ -74,9 +74,11 @@ func fit_to_workspace() -> void:
 	if not visible or not workspace.has_area():
 		return
 	size = Vector2(minf(width, workspace.size.x), get_combined_minimum_size().y)
-	var default_position := workspace.get_center() - size * 0.5 if center_in_workspace else workspace.end + default_offset
-	var preferred := position if dragging else layout.position_for(id, default_position)
+	var preferred := position if dragging else layout.position_for(id, default_position())
 	position = clamped_position(preferred)
+
+func default_position() -> Vector2:
+	return workspace.get_center() - size * 0.5 if center_in_workspace else workspace.end + default_offset
 
 func clamped_position(point: Vector2) -> Vector2:
 	return point.clamp(workspace.position, (workspace.end - size).max(workspace.position))

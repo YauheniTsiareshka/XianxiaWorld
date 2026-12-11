@@ -2,6 +2,10 @@ extends RefCounted
 
 const HERO_SHEET := "res://art/wanderer-idle.png"
 const WALK_SHEET := "res://art/wanderer-walk.png"
+const HERB_SPRITES := [
+	"res://art/herb-bloodleaf.png", "res://art/herb-moonmint.png",
+	"res://art/herb-jaderoot.png", "res://art/herb-starlotus.png",
+]
 static var sprite_sheets := {}
 
 static func read_png(path: String) -> Image:
@@ -34,8 +38,15 @@ static func hero_walk_frames() -> Array[AtlasTexture]:
 static func horizontal_frames(path: String, columns: int) -> Array[AtlasTexture]:
 	return grid_frames(path, columns, 1)
 
-static func grid_frames(path: String, columns: int, row_count: int) -> Array[AtlasTexture]:
-	var key := [path, columns, row_count]
+static func single_frame(path: String) -> AtlasTexture:
+	var frames := horizontal_frames(path, 1)
+	return frames[0] if not frames.is_empty() else null
+
+static func herb_frame(kind: int) -> AtlasTexture:
+	return single_frame(HERB_SPRITES[kind])
+
+static func grid_frames(path: String, columns: int, row_count: int, crop := true) -> Array[AtlasTexture]:
+	var key := [path, columns, row_count, crop]
 	if sprite_sheets.has(key):
 		return sprite_sheets[key]
 	var image := read_png(path)
@@ -44,12 +55,12 @@ static func grid_frames(path: String, columns: int, row_count: int) -> Array[Atl
 	var rows: Array[int] = []
 	for row in range(row_count + 1):
 		rows.append(roundi(float(row) * image.get_height() / row_count))
-	var frames := cut_sheet(image, columns, rows)
+	var frames := cut_sheet(image, columns, rows, crop)
 	if not frames.is_empty():
 		sprite_sheets[key] = frames
 	return frames
 
-static func cut_sheet(image: Image, columns: int, rows: Array[int]) -> Array[AtlasTexture]:
+static func cut_sheet(image: Image, columns: int, rows: Array[int], crop := true) -> Array[AtlasTexture]:
 	image.convert(Image.FORMAT_RGBA8)
 	var rgba := image.get_data()
 	var width := image.get_width()
@@ -60,8 +71,8 @@ static func cut_sheet(image: Image, columns: int, rows: Array[int]) -> Array[Atl
 			var left := roundi(float(column) * width / columns)
 			var right := roundi(float(column + 1) * width / columns)
 			var cell := Rect2i(left, rows[row], right - left, rows[row + 1] - rows[row])
-			var bounds := visible_bounds(rgba, width, cell)
-			if not bounds.has_area() or bounds == cell:
+			var bounds := visible_bounds(rgba, width, cell) if crop else cell
+			if not bounds.has_area() or (crop and bounds == cell):
 				return []
 			var frame := AtlasTexture.new()
 			frame.atlas = art

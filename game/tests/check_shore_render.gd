@@ -2,7 +2,6 @@ extends SceneTree
 
 const Scene = preload("res://main.tscn")
 const Tiles = preload("res://terrain_tiles.gd")
-const TerrainView = preload("res://terrain_view.gd")
 
 func _initialize() -> void:
 	run.call_deferred()
@@ -13,11 +12,13 @@ func run() -> void:
 		return
 	root.size = Vector2i(1040, 790)
 	var view := Scene.instantiate()
+	view.persistence_enabled = false
+	view.show_title_menu = false
 	root.add_child(view)
 	await process_frame
 	var detail = view.terrain_view
-	detail.zoom_level = TerrainView.ZOOM_LEVELS.size() - 1
-	detail.rebuild()
+	view.set_physics_process(false)
+	detail.set_physics_process(false)
 	var center: Vector2 = detail.center
 	var scale: float = detail.display_tile()
 	var worst_row := 0
@@ -49,7 +50,17 @@ func run() -> void:
 	if rgb_distance(left, right) < 0.2 or largest_step > 0.22:
 		fail("The outer shoal must blend distinct water colors; largest pixel step: %.3f." % largest_step)
 		return
-	print("PASS: shoreline atlas seams and outer shoal gradient; max water color step: %.3f" % largest_step)
+	detail.simulation.elapsed = 22.0 * detail.simulation.SECONDS_PER_DAY / 24.0
+	detail.rebuild()
+	await RenderingServer.frame_post_draw
+	var night := root.get_texture().get_image()
+	var tint: Color = detail.area.modulate
+	for x in range(middle.x - radius, middle.x + radius + 1):
+		var daylight := image.get_pixel(x, middle.y)
+		if rgb_distance(night.get_pixel(x, middle.y), daylight * tint) > 0.025:
+			fail("The transition shader and the surrounding tiles must receive the same night tint.")
+			return
+	print("PASS: shoreline atlas seams, outer shoal gradient and matching night tint; max water color step: %.3f" % largest_step)
 	quit()
 
 func count_row_artifacts(image: Image, detail: Control) -> int:

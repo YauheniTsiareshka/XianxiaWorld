@@ -5,6 +5,9 @@ const WorldData = preload("res://world_data.gd")
 const Scene = preload("res://main.tscn")
 const TileArt = preload("res://terrain_tiles.gd")
 const Terrain = preload("res://terrain_generator.gd")
+const BeastLoot = preload("res://beast_loot.gd")
+const Market = preload("res://region_market.gd")
+const Aura = preload("res://meditation_aura.gd")
 
 func _initialize() -> void:
 	run.call_deferred()
@@ -23,6 +26,8 @@ func run() -> void:
 		fail("Could not create the initial scratch map.")
 		return
 	var view = Scene.instantiate()
+	view.persistence_enabled = false
+	view.show_title_menu = false
 	if view.get("window_layout") != null:
 		view.window_layout = view.window_layout.get_script().new(path + ".ui.cfg")
 	root.add_child(view)
@@ -37,8 +42,42 @@ func run() -> void:
 	if view.get("simulation") == null or startup.get_node_or_null("CultivationPanel") == null:
 		fail("The world must own the simulation and expose the hero's cultivation in the game.")
 		return
-	if startup == null or startup.center != Vector2(24672, 85661) or startup.display_tile() != 16.0:
-		fail("The game must open the selected shore at 24.672 / 85.661 km with room for both buildings.")
+	if startup.get_node_or_null("HeroStatus") == null:
+		fail("The hero must have a movable portrait with live health and qi meters.")
+		return
+	if startup.town_walks.size() != 6 or startup.common_lotus_poses.size() != 4:
+		fail("Every resident appearance must have directional movement and a seated cultivation pose.")
+		return
+	var recruit = startup.residents[0]
+	var sprite: Sprite2D = startup.resident_sprites[recruit]
+	startup.position_resident_pose(recruit, sprite)
+	var civilian_texture := sprite.texture
+	recruit.paid_guard = true
+	startup.position_resident_pose(recruit, sprite)
+	var uniform_visible: bool = startup.town_walks[2].has(sprite.texture)
+	recruit.paid_guard = false
+	startup.position_resident_pose(recruit, sprite)
+	if not uniform_visible or sprite.texture != civilian_texture:
+		fail("Joining the guard must immediately change the displayed costume and preserve the civilian appearance.")
+		return
+	if startup == null or startup.center != Vector2(24672, 85661):
+		fail("The game must open the selected shore at 24.672 / 85.661 km.")
+		return
+	var daylight_failure := check_daylight(startup)
+	if not daylight_failure.is_empty():
+		fail(daylight_failure)
+		return
+	var world_lights_failure := check_world_lights(startup)
+	if not world_lights_failure.is_empty():
+		fail(world_lights_failure)
+		return
+	var camera_failure := check_fixed_scale(startup)
+	if not camera_failure.is_empty():
+		fail(camera_failure)
+		return
+	var intro_failure := await check_first_manual(view)
+	if not intro_failure.is_empty():
+		fail(intro_failure)
 		return
 	var fullscreen := view.get_node_or_null("Fullscreen") as Button
 	if fullscreen == null or not fullscreen.visible or fullscreen.get_index() <= startup.get_index():
@@ -49,15 +88,39 @@ func run() -> void:
 		fail("Region 17 must show the town, trees and hero in depth order.")
 		return
 	var buildings := 0
-	var trees := 0
+	var travel_gates := 0
+	var trees: int = startup.town.trees.size()
 	for child in town_group.get_children():
 		if child.is_in_group("town_buildings"):
 			buildings += 1
-		if child.is_in_group("town_trees"):
-			trees += 1
-	if buildings != 7 or trees < 12:
-		fail("The port must retain both shore buildings and add five city buildings.")
+		if child.is_in_group("travel_gates") and child is Sprite2D and child.texture != null:
+			travel_gates += 1
+	if buildings != 14 or trees < 100:
+		fail("The scene must provide both towns, two pagodas and the expanded forest.")
 		return
+	if travel_gates != 2 or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
+		fail("Both portals, human remains and animal dens must load their new sprites.")
+		return
+	var herb_icons := {}
+	for item: Dictionary in startup.character_panel.scroll.bag_items:
+		if item.kind == "herb" and item.icon != null:
+			herb_icons[item.icon] = true
+	if herb_icons.size() != 4:
+		fail("All four herbs must have distinct backpack icons.")
+		return
+	var scroll = startup.character_panel.scroll
+	var material_icons := {}
+	for item: Dictionary in scroll.bag_items:
+		if item.kind == "beast_material" and item.icon != null:
+			material_icons[item.icon.get_image().get_data()] = true
+	if material_icons.size() != 5 or scroll.bag_slots.size() < scroll.bag_items.size():
+		fail("The backpack must have room and distinct icons for all five beast materials.")
+		return
+	for kind in ["wolf", "bear"]:
+		var directions: Array = startup.wildlife_sprites.frames.get(kind, [])
+		if directions.size() != 3 or directions.any(func(sheet: Array) -> bool: return sheet.size() != 12):
+			fail("Both animals must load all twelve poses in each atlas direction.")
+			return
 	var port_region := Terrain.points_in_meters(view.world_document.regions[16].polygon)
 	for building in startup.town.buildings:
 		var footprint: Rect2 = building.footprint
@@ -99,7 +162,7 @@ func run() -> void:
 		directions[hero.texture] = true
 		var feet := town_group.position + (hero.position + (hero.offset + hero.texture.get_size() * Vector2(0.5, 1.0)) * hero.scale) * town_group.scale
 		if feet.distance_to(startup.area.size * 0.5) > 0.02:
-			fail("Switching the sprite must keep the hero's feet anchored in the same place.")
+			fail("Switching the sprite must keep the hero's feet centered (actual %s, expected %s)." % [feet, startup.area.size * 0.5])
 			return
 		facing_button.pressed.emit()
 	if directions.size() != 4:
@@ -108,6 +171,10 @@ func run() -> void:
 	var movement_failure := check_hero_movement(startup)
 	if not movement_failure.is_empty():
 		fail(movement_failure)
+		return
+	var journal_movement_failure := check_journal_movement(startup)
+	if not journal_movement_failure.is_empty():
+		fail(journal_movement_failure)
 		return
 	var doorway_failure := check_building_doors(startup)
 	if not doorway_failure.is_empty():
@@ -155,50 +222,10 @@ func run() -> void:
 	if detail == null or detail.loaded_cells == 0 or detail.ground.get_used_cells().size() != detail.loaded_cells:
 		fail("Opening a region must fill its local TileMapLayer from the saved continent.")
 		return
-	var initial_cells: int = detail.loaded_cells
 	var initial_scale: float = detail.ground.scale.x
-	var cursor: Vector2 = detail.area.position + detail.area.size * Vector2(0.73, 0.31)
-	var offset: Vector2 = cursor - detail.area.position - detail.area.size * 0.5
-	var before: Vector2 = Vector2(detail.center) + offset / (TileArt.TILE_PIXELS * initial_scale)
-	var trackpad_failure := check_trackpad_zoom(detail, cursor)
-	if not trackpad_failure.is_empty():
-		fail(trackpad_failure)
-		return
-	scroll(cursor, MOUSE_BUTTON_WHEEL_UP)
-	var zoomed_scale: float = detail.ground.scale.x
-	var after: Vector2 = Vector2(detail.center) + offset / (TileArt.TILE_PIXELS * zoomed_scale)
-	if zoomed_scale <= initial_scale or detail.loaded_cells >= initial_cells:
-		fail("Scrolling up over the terrain must zoom in and load fewer visible cells.")
-		return
-	if before.distance_to(after) > 0.02:
-		fail("Zooming must keep the same world point under the cursor.")
-		return
-	scroll(Vector2(50, 45), MOUSE_BUTTON_WHEEL_DOWN)
-	if detail.ground.scale.x != zoomed_scale:
-		fail("Scrolling outside the terrain viewport must leave the zoom unchanged.")
-		return
-	scroll(cursor, MOUSE_BUTTON_WHEEL_DOWN)
-	if detail.ground.scale.x != initial_scale or abs(detail.loaded_cells - initial_cells) > 210:
-		fail("Scrolling down must reverse the change in scale and visible area.")
-		return
-	for i in 5:
-		scroll(cursor, MOUSE_BUTTON_WHEEL_DOWN)
-	if detail.ground.scale.x != initial_scale * 0.5 or detail.loaded_cells <= initial_cells:
-		fail("The wheel must zoom out to 50% and load a larger area.")
-		return
-	for i in 7:
-		scroll(cursor, MOUSE_BUTTON_WHEEL_UP)
-	if detail.ground.scale.x != initial_scale * 5.0:
-		fail("One more wheel step beyond 400% must reach 500%.")
-		return
-	var zoom_center: Vector2 = detail.center
-	scroll(cursor, MOUSE_BUTTON_WHEEL_UP)
-	if detail.ground.scale.x != initial_scale * 5.0 or detail.center != zoom_center:
-		fail("The zoom must stop at 500% without shifting the camera.")
-		return
-	var closest: Vector2 = Vector2(detail.center) + offset / (TileArt.TILE_PIXELS * detail.ground.scale.x)
-	if before.distance_to(closest) > 0.02:
-		fail("The closest zoom level must keep the same world point under the cursor.")
+	camera_failure = check_fixed_scale(detail)
+	if not camera_failure.is_empty():
+		fail(camera_failure)
 		return
 	var start := Vector2(detail.center)
 	var first_chunks: Array = detail.chunks.keys()
@@ -221,8 +248,8 @@ func run() -> void:
 	if view.seed_text != "18" or not view.status.is_empty() or view.selected != -1 or detail.terrain.key != 18:
 		fail("The view must load the replacement and reset selection without restarting.")
 		return
-	if detail.ground.scale.x != initial_scale * 5.0 or detail.center != center_before_reload:
-		fail("An updated map must preserve the open view's zoom and camera position.")
+	if detail.ground.scale.x != initial_scale or detail.center != center_before_reload:
+		fail("An updated map must preserve the open view's fixed scale and camera position.")
 		return
 	detail.back.pressed.emit()
 	if view.terrain_view != null or not view.coast_button.visible:
@@ -230,7 +257,7 @@ func run() -> void:
 		return
 	DirAccess.remove_absolute(path)
 	DirAccess.remove_absolute(path + ".ui.cfg")
-	print("PASS: region 17 with %d enterable buildings and %d trees, ability bar, tooltips, casts and meditation, dialogue, window layout, mouse and trackpad zoom, terrain transitions and live reload" % [buildings, trees])
+	print("PASS: region 17 with %d buildings and %d trees, store UI, backpack, cursor-aimed abilities, dialogue, camera and live reload" % [buildings, trees])
 	quit()
 
 func check_floating_windows(view: Control, layout_path: String) -> String:
@@ -244,6 +271,39 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	var bounds: Rect2 = detail.area.get_rect()
 	if not bounds.encloses(dock.get_rect()) or dock.get_rect().end.distance_to(bounds.end) > 24.0:
 		return "The launcher must sit inside the bottom-right of the gameplay area."
+	var status = detail.hero_status
+	var hero = detail.simulation.hero
+	var hp_before: float = hero.hp
+	var qi_before: float = hero.qi
+	hero.hp *= 0.6
+	hero.qi *= 0.7
+	detail.refresh_character()
+	if not status.visible or status.portrait.texture == null or status.health_bar.value != hero.hp or status.qi_bar.value != hero.qi:
+		return "The portrait and both resource meters must update without opening the character sheet."
+	hero.hp = hp_before
+	hero.qi = qi_before
+	var drag_from: Vector2 = status.header.get_global_rect().get_center()
+	var drag_by := Vector2(57.0, 40.0)
+	var status_before: Vector2 = status.position
+	send_mouse_button(drag_from, true)
+	var status_motion := InputEventMouseMotion.new()
+	status_motion.position = drag_from + drag_by
+	status_motion.global_position = status_motion.position
+	status_motion.relative = drag_by
+	status_motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(status_motion, true)
+	send_mouse_button(drag_from + drag_by, false)
+	var restored_status_layout = view.window_layout.get_script().new(layout_path)
+	if status.position.distance_to(status_before + drag_by) > 1.0 or restored_status_layout.position_for(&"hero_status", Vector2.ZERO) != status.position:
+		return "Dragging the status panel must move it and save its position."
+	detail.simulation.record_world_event("Проверка журнала")
+	dock.world_log.pressed.emit()
+	if not panel.world_log.visible or not dock.world_log.button_pressed or not panel.event_text.text.contains("Проверка журнала"):
+		return "The journal button must open a window with recent simulation events."
+	send_key(KEY_J, true)
+	send_key(KEY_J, false)
+	if panel.world_log.visible:
+		return "The J shortcut must close the open world journal."
 	dock.attributes.pressed.emit()
 	var journal = panel.get_node_or_null("wanderer_scroll")
 	if journal == null or not journal.visible:
@@ -263,6 +323,7 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	var movement := Vector2(-60, -80)
 	var before: Vector2 = journal.position
 	send_mouse_button(from, true)
+	var started_drag: bool = journal.dragging
 	var motion := InputEventMouseMotion.new()
 	motion.position = from + movement
 	motion.global_position = motion.position
@@ -271,7 +332,7 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	root.push_input(motion, true)
 	send_mouse_button(from + movement, false)
 	if before.distance_to(journal.position) < 15.0:
-		return "Dragging the scroll title must move the scroll."
+		return "Dragging the scroll title must move the scroll (drag started %s, from %s to %s, workspace %s, window %s)." % [started_drag, before, journal.position, journal.workspace, journal.size]
 	var saved: Vector2 = journal.position
 	var restored = view.window_layout.get_script().new(layout_path)
 	if restored.position_for(&"wanderer_scroll", Vector2.ZERO) != saved:
@@ -294,12 +355,66 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	await process_frame
 	return ""
 
-func send_mouse_button(point: Vector2, down: bool) -> void:
+func check_first_manual(view: Control) -> String:
+	var sim = view.simulation
+	var hero = sim.hero
+	var detail = view.terrain_view
+	var panel = detail.character_panel
+	var scroll = panel.scroll
+	if sim.get("silver") != 150:
+		return "A new hero must start with 150 silver."
+	if hero.active_manual != -1 or hero.manual_levels != PackedInt32Array([0, 0, 0]) or sim.scrolls[0] != 1:
+		return "A new hero must know no technique and have exactly one Qi Tempering manual in the backpack."
+	if detail.ability_bar.slotted_ability(0) >= 0:
+		return "The untrained hero must start with no usable cultivation ability."
+	tap_key(KEY_M)
+	hero.practice(1.0, 1.0)
+	if sim.hero_meditating or hero.manual_levels != PackedInt32Array([0, 0, 0]):
+		return "Meditation must not advance any technique before the hero learns a manual."
+	tap_key(KEY_C)
+	if not scroll.meditation.disabled or scroll.practice_bar.visible:
+		return "Attributes must show that cultivation awaits the first manual."
+	if scroll.stat_values[4].text != "0":
+		return "Current knowledge speed must display zero outside cultivation."
+	tap_key(KEY_K)
+	if scroll.ability_cast.visible or scroll.ability_source.visible:
+		return "The empty Abilities page must hide actions for unlearned techniques."
+	tap_key(KEY_B)
+	await process_frame
+	await process_frame
+	if not scroll.bag_silver.is_visible_in_tree() or scroll.bag_silver.text != "Серебро · 150":
+		return "The backpack must display the hero's silver balance."
+	var book = scroll.bag_slots[0]
+	if book.disabled or not book.tooltip_text.contains("Закалка ци"):
+		return "The starter manual must be visible in the first backpack slot."
+	click_control(book)
+	if hero.active_manual != -1 or sim.scrolls[0] != 1:
+		return "A single click must only select the starter manual."
+	var point: Vector2 = book.get_global_rect().get_center()
+	send_mouse_button(point, true, true)
+	send_mouse_button(point, false)
+	if sim.scrolls[0] != 0 or hero.active_manual != 0 or hero.manual_levels[0] != 1 or not hero.knows_ability(0):
+		return "Double-clicking the book must consume it, activate Qi Tempering and unlock Qi Wave."
+	if scroll.current_page != scroll.Page.TECHNIQUES or not scroll.technique_title.text.contains("Закалка ци"):
+		return "Learning the first manual must open its Techniques entry."
+	if not scroll.technique_detail.text.contains("+0,5% к скорости передвижения"):
+		return "The first manual level must display the passive movement bonus."
+	tap_key(KEY_B)
+	sim.silver = 73
+	detail.refresh_character()
+	if not book.disabled or not scroll.bag_silver.is_visible_in_tree() or scroll.bag_silver.text != "Серебро · 73":
+		return "A changed silver balance must refresh even with no occupied backpack slots."
+	sim.silver = 150
+	panel.close_all()
+	return ""
+
+func send_mouse_button(point: Vector2, down: bool, double_click := false) -> void:
 	var event := InputEventMouseButton.new()
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.position = point
 	event.global_position = point
 	event.pressed = down
+	event.double_click = double_click
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
 	root.push_input(event, true)
 
@@ -322,6 +437,20 @@ func check_ability_gameplay(view: Control) -> String:
 	detail.rebuild()
 	if not detail.has_solid_ground(sim.abilities.TARGET_POINT):
 		return "The starting training target must stand on walkable ground."
+	var basic_qi: float = hero.qi
+	var basic_aim: Vector2 = sim.abilities.TARGET_POINT + sim.abilities.TARGET_OFFSET
+	var basic_screen: Vector2 = detail.area.get_global_rect().get_center() + (basic_aim - Vector2(detail.center)) * detail.display_tile()
+	send_mouse_button(basic_screen, true)
+	send_mouse_button(basic_screen, false)
+	send_mouse_button(basic_screen, true)
+	send_mouse_button(basic_screen, false)
+	sim.advance(0.35)
+	var expected_basic: float = maxf(1.0, hero.attack() - sim.abilities.TARGET_ABSORPTION)
+	if not is_equal_approx(sim.abilities.TARGET_HP - sim.abilities.target_hp, expected_basic) or hero.qi != basic_qi:
+		return "A world left-click must shoot a basic projectile for the hero's attack without spending qi."
+	if hero.ability_progress(0) != 0.0 or hero.manual_progress[0] != 0.0 or hero.rank != 1:
+		return "Basic attacks must not award mastery, manual progress or personal cultivation."
+	sim.abilities = original_combat.get_script().new()
 	var bar = detail.get_node_or_null("AbilityBar")
 	if bar == null or not bar.visible or bar.slots.size() != 6:
 		return "The hero view must show a six-slot ability bar."
@@ -345,17 +474,31 @@ func check_ability_gameplay(view: Control) -> String:
 	var point: Vector2 = sim.hero_point
 	sim.hero_point += Vector2(30, 0)
 	bar.refresh()
-	if not bar.slots[1].tooltip_text.contains("Подойди к учебной мишени"):
-		return "An unavailable slotted attack must explain why it cannot be cast."
-	click_control(bar.slots[1])
-	if sim.abilities.casting >= 0 or not sim.hero_notice.contains("Подойди к учебной мишени"):
-		return "Clicking an out-of-range ability must show the reason without casting."
+	if bar.slots[1].tooltip_text.contains("Подойди к учебной мишени"):
+		return "Qi Wave must be available even without a nearby target."
 	sim.hero_point = point
-	var qi: float = hero.qi
 	var target_hp: float = sim.abilities.target_hp
+	var initial_qi: float = hero.qi
+	var miss_point: Vector2 = detail.area.get_global_rect().get_center() + Vector2(-110, 0)
 	click_control(bar.slots[1])
+	if detail.aiming_ability != 0 or sim.abilities.casting >= 0 or panel.journal.visible:
+		return "Clicking Qi Wave on the bar must arm a ground click without firing toward the UI."
+	send_mouse_button(miss_point, true)
+	send_mouse_button(miss_point, false)
+	if detail.aiming_ability >= 0 or sim.abilities.casting != 0:
+		return "Clicking empty ground must start Qi Wave."
+	sim.advance(0.75)
+	if sim.abilities.projectiles.size() != 1 or sim.abilities.projectiles[0].direction.x >= 0.0:
+		return "Qi Wave must travel toward the clicked ground."
+	sim.advance(0.6)
+	if not is_equal_approx(hero.qi, initial_qi - hero.ability_cost(0)) or sim.abilities.target_hp != target_hp or not sim.abilities.projectiles.is_empty():
+		return "A miss must spend qi, expire at its maximum range and leave the target unharmed."
+	var qi: float = hero.qi
+	click_control(bar.slots[1])
+	send_mouse_button(miss_point, true)
+	send_mouse_button(miss_point, false)
 	if sim.abilities.casting != 0 or panel.journal.visible or hero.qi != qi:
-		return "Clicking a slotted attack must close the scroll and begin preparation without spending qi."
+		return "Preparation after choosing a direction must begin without spending qi."
 	detail.advance_hero(Vector2.RIGHT, 0.01)
 	sim.advance(1.0)
 	if hero.qi != qi or sim.abilities.target_hp != target_hp or hero.ability_progress(0) != 0.0:
@@ -363,10 +506,16 @@ func check_ability_gameplay(view: Control) -> String:
 	tap_key(KEY_1)
 	if sim.abilities.casting >= 0:
 		return "Pressing an empty slot's number must not cast or open a window."
+	var target: Vector2 = sim.abilities.TARGET_POINT + sim.abilities.TARGET_OFFSET
+	var target_screen: Vector2 = detail.area.get_global_rect().get_center() + (target - Vector2(detail.center)) * detail.display_tile()
+	var motion := InputEventMouseMotion.new()
+	motion.position = target_screen
+	motion.global_position = target_screen
+	root.push_input(motion, true)
 	tap_key(KEY_2)
 	if sim.abilities.casting != 0:
-		return "The 2 key must cast the ability in the second slot."
-	sim.advance(0.8)
+		return "The 2 key must cast the ability in the second slot toward the cursor."
+	sim.advance(0.95)
 	if hero.qi >= qi or sim.abilities.target_hp >= target_hp or hero.ability_progress(0) <= 0.0:
 		return "Quick casting a starter attack must spend qi, hit the target, and train the ability."
 	var unguarded: float = hero.absorption()
@@ -405,6 +554,9 @@ func check_ability_gameplay(view: Control) -> String:
 	detail.replace_world(view.world_document)
 	if sim.hero_point != detail.hero_position:
 		return "Live terrain reload must preserve the visible hero's position as the origin of casts."
+	var teleport_failure := check_teleports(view)
+	if not teleport_failure.is_empty():
+		return teleport_failure
 	sim.hero = original_hero
 	sim.abilities = original_combat
 	detail.hero_position = original_point
@@ -412,6 +564,69 @@ func check_ability_gameplay(view: Control) -> String:
 	sim.hero_point = original_point
 	panel.close_all()
 	detail.rebuild()
+	return ""
+
+func check_teleports(view: Control) -> String:
+	var detail = view.terrain_view
+	var sim = view.simulation
+	var model = sim.hero.get_script()
+	detail.character_panel.close_all()
+	var start := Vector2(24680, 85616)
+	for id: int in [model.ICE_MOVEMENT, model.WATER_MOVEMENT]:
+		var ice: bool = id == model.ICE_MOVEMENT
+		var heading := Vector2.LEFT if ice else Vector2.RIGHT
+		sim.hero = model.new(13 if ice else 21)
+		sim.abilities = sim.abilities.get_script().new()
+		detail.hero_position = start
+		detail.center = start
+		sim.hero_point = start
+		detail.rebuild()
+		sim.abilities.assign_slot(sim.hero, 3, id)
+		detail.ability_bar.refresh()
+		var screen_point: Vector2 = detail.area.get_global_rect().get_center() + Vector2(100, 0)
+		click_control(detail.ability_bar.slots[3])
+		if detail.aiming_ability != id or sim.abilities.casting >= 0:
+			return "Clicking a movement ability must wait for an aim point in the world."
+		send_mouse_button(screen_point, true)
+		send_mouse_button(screen_point, false)
+		if sim.abilities.casting != id or sim.abilities.cast_direction != heading:
+			return "Ice Rebound must teleport away from the cursor and Reverse Current must teleport toward it."
+		var cost: float = sim.hero.ability_cost(id)
+		var qi: float = sim.hero.qi
+		view._physics_process(sim.hero.ability_prepare_time(id))
+		var destination := start + heading * 20.0
+		if sim.hero_point != destination or detail.hero_position != destination or detail.center != destination:
+			return "Each teleport must move the simulation, hero and following camera twenty meters in its aim direction."
+		if sim.hero.qi != qi - cost or sim.abilities.cooldown_remaining(id) != sim.hero.ability_cooldown(id) or sim.hero.ability_progress(id) <= 0.0:
+			return "A completed teleport must spend qi, start the cooldown and advance mastery."
+	var shore := Vector2(24660, 85661)
+	var outer_shoal := shore + Vector2.DOWN * 20.0
+	if not detail.has_solid_ground(shore) or detail.has_solid_ground(outer_shoal):
+		return "The shoreline fixture must span walkable ground and a point in the outer shoal."
+	var short_landing: Vector2 = sim.teleport_landing(shore, Vector2.DOWN, 20.0)
+	if not short_landing.is_finite() or not detail.has_solid_ground(short_landing) or short_landing.x != shore.x or short_landing.y <= shore.y or short_landing.y >= outer_shoal.y:
+		return "A full-range landing in the sea must fall back to solid ground on the same ray."
+	var background = sim.get_script().new()
+	background.load_map(view.world_document)
+	background.hero = model.new(25)
+	background.hero_point = sim.abilities.TARGET_POINT
+	background.hero.qi = 0.0
+	background.hero.hp = background.hero.max_hp() * 0.26
+	background.abilities.response_remaining = 0.1
+	background.advance(0.1)
+	if not background.abilities.teleport_destination.is_finite() or background.hero_point.y >= sim.abilities.TARGET_POINT.y:
+		return "An escape must work without the renderer, including on the training target's exact position."
+	background.hero = model.new(21)
+	background.abilities = background.abilities.get_script().new()
+	background.hero_point = Vector2(24693.5, 85648.5)
+	var water_move: int = model.WATER_MOVEMENT
+	if not background.begin_ability(water_move, Vector2.LEFT):
+		return "The Quiet Water movement cast must start near the inn."
+	var cast_time: float = background.hero.ability_prepare_time(water_move)
+	background.abilities.response_remaining = cast_time
+	background.advance(cast_time)
+	if background.has_training_target() or background.abilities.hit_hero:
+		return "A teleport into the inn must avoid a training pulse that resolves at the same time."
 	return ""
 
 func click_control(control: Control, button := MOUSE_BUTTON_LEFT) -> void:
@@ -445,12 +660,53 @@ func check_background_simulation(view: Control) -> String:
 	var sim = view.simulation
 	var hero = sim.hero
 	if hero.rank != 1 or hero.manual_levels[0] != 1:
-		return "The hero must start at Qi Gathering 1 with Qi Tempering 1."
+		return "Learning Qi Tempering must prepare the hero to meditate at Qi Gathering level one."
+	var standing: Texture2D = view.terrain_view.hero.texture
+	var feet: Vector2 = view.terrain_view.hero.position
 	tap_key(KEY_M)
 	if not sim.hero_meditating:
 		return "M must start continuous meditation."
+	var aura = view.terrain_view.hero_meditation_mark
+	var back = aura.get("back")
+	if not aura.visible or back == null or not back.visible or not back.show_behind_parent:
+		return "Meditation must show moving energy in front of and behind the seated hero."
+	var white: Variant = aura.get("stream_colors")
+	if not white is Array or white.size() != 2 or white[0].s > 0.1 or aura.style == Aura.Style.RISING_SPIRAL:
+		return "Ordinary Qi Gathering meditation must show white orbits."
+	var stage_colors := [white]
+	hero.rank = 11
+	view.terrain_view.position_hero()
+	var green: Color = aura.stream_colors[0]
+	if green.g <= green.r or green.g <= green.b or back.stream_colors != aura.stream_colors:
+		return "Foundation Building must show green energy in both layers."
+	stage_colors.append(aura.stream_colors)
+	hero.rank = 21
+	view.terrain_view.position_hero()
+	var gold: Color = aura.stream_colors[0]
+	if gold.r <= gold.g or gold.g <= gold.b:
+		return "Core Formation must show golden energy."
+	stage_colors.append(aura.stream_colors)
+	hero.rank = 1
+	sim.meditate_on_ability(0)
+	view.terrain_view.position_hero()
+	if aura.style != Aura.Style.RISING_SPIRAL or aura.stream_colors != white:
+		return "Ability meditation must use the spiral while keeping the cultivation-stage colors."
+	sim.stop_hero_meditation("")
+	sim.toggle_hero_meditation()
+	view.terrain_view.position_hero()
+	var starting_phase: float = aura.phase
+	tap_key(KEY_C)
+	if view.terrain_view.character_panel.scroll.stat_values[4].text != sim.knowledge_rate_text():
+		return "The attributes panel must show the current per-day knowledge speed."
+	tap_key(KEY_C)
+	var sprite: Sprite2D = view.terrain_view.hero
+	if sprite.texture == standing or sprite.texture.get_height() * sprite.scale.y >= 1.8 or sprite.position != feet:
+		return "Meditation must use a shorter seated sprite anchored at the hero's feet."
 	var before: float = hero.manual_progress[0]
 	view._physics_process(3.0)
+	view.terrain_view.position_hero()
+	if aura.phase <= starting_phase or aura.phase != back.phase:
+		return "Both meditation layers must advance with the simulation time."
 	if hero.manual_progress[0] <= before:
 		return "Hero meditation must accrue understanding on the world clock."
 	send_key(KEY_W, true)
@@ -458,22 +714,112 @@ func check_background_simulation(view: Control) -> String:
 	send_key(KEY_W, false)
 	if sim.hero_meditating:
 		return "Movement must stop hero meditation."
+	if aura.visible or back.visible:
+		return "Both meditation layers must disappear when the hero starts walking."
+	if sprite.texture.get_height() * sprite.scale.y < 1.7:
+		return "The hero must switch from the seated pose to walking when meditation ends."
 	var resident = sim.residents[14]
 	var resident_rank: int = resident.cultivation.rank
 	var store = view.terrain_view
-	store.hero_position = sim.residents[11].point
+	for cultivator in sim.residents:
+		if cultivator.cultivation == null or cultivator.practice_hours.x == cultivator.practice_hours.y:
+			continue
+		store.hero_position = cultivator.point
+		store.center = cultivator.point
+		var previous_state: bool = cultivator.meditating
+		var previous_activity: String = cultivator.activity
+		cultivator.advance(0.0, fposmod(cultivator.practice_hours.x - 1.0, 24.0), 0.0, 0)
+		store.rebuild()
+		var npc: Sprite2D = store.resident_sprites[cultivator]
+		var idle: Texture2D = npc.texture
+		var anchor: Vector2 = npc.position
+		cultivator.advance(0.0, fposmod(cultivator.practice_hours.x + 1.0, 24.0), 0.0, 0)
+		store.position_residents()
+		if not npc.visible or npc.texture == idle or npc.texture.get_height() * npc.scale.y >= 1.8 or npc.position != anchor:
+			return "Every resident cultivator must switch to an anchored seated pose during scheduled meditation."
+		if not store.meditation_marks[cultivator].visible or not store.meditation_marks[cultivator].back.visible \
+			or store.meditation_marks[cultivator].stream_colors != stage_colors[cultivator.cultivation.realm()]:
+			return "Resident meditators must use the same stage colors as the hero."
+		cultivator.advance(0.0, fposmod(cultivator.practice_hours.y + 1.0, 24.0), 0.0, 0)
+		store.position_residents()
+		if npc.texture != idle:
+			return "Finishing meditation must restore the resident's standing sprite."
+		cultivator.meditating = previous_state
+		cultivator.activity = previous_activity
+	var new_guard = sim.residents.filter(func(person): return person.paid_guard and person.cultivation == null).front()
+	store.hero_position = new_guard.point
+	store.center = new_guard.point
+	store.rebuild()
+	new_guard.begin_cultivation(0)
+	new_guard.meditating = true
+	store.position_residents()
+	var new_aura = store.meditation_marks.get(new_guard)
+	var aura_started: bool = new_aura != null and new_aura.visible and new_aura.back.visible
+	new_guard.meditating = false
+	new_guard.cultivation = null
+	store.position_residents()
+	if not aura_started:
+		return "A guard who starts cultivating must show an aura immediately, before the next resident refresh."
+	if new_aura.visible or new_aura.back.visible:
+		return "A resident aura must disappear as soon as the resident stops meditating."
+	var keeper = sim.residents.filter(func(person): return person.person_name == "Цинь Цзе").front()
+	store.hero_position = keeper.point
+	store.center = keeper.point
+	store.rebuild()
+	var white_paving := Vector2i(24695, 85595) - Vector2i(store.painted_tiles.position)
+	if store.ground.get_cell_source_id(white_paving) != TileArt.COBBLESTONE_SOURCE:
+		return "White Crane's courtyard must be covered by the new stone tile atlas."
+	if store.ground.get_cell_atlas_coords(white_paving).y < TileArt.TEXTURE_PERIOD:
+		return "The walkway to the White Crane trader must use the lighter stone."
+	sim.beast_materials[BeastLoot.Item.WOLF_HIDE] = 1
+	var wallet: int = sim.silver
+	tap_key(KEY_E)
+	tap_key(KEY_2)
+	var panel = store.character_panel
+	if not panel.trading_post.visible or panel.trade_buttons.size() != 4:
+		return "The trading post keeper must open the list of hunting materials from conversation."
+	var hide_button: Button = panel.trade_buttons[BeastLoot.Item.WOLF_HIDE]
+	if hide_button.disabled or not hide_button.text.contains("40"):
+		return "A wolf hide must show the unit sale price and be sellable."
+	hide_button.pressed.emit()
+	if not hide_button.disabled or sim.silver != wallet + 40 or sim.beast_materials[BeastLoot.Item.WOLF_HIDE] != 0:
+		return "A sale through the trading post must refresh both the wallet and the available count."
+	tap_key(KEY_ESCAPE)
+	store.hero_position = sim.society.office_holder(1, &"alchemist").point
+	sim.hero_point = store.hero_position
 	store.center = store.hero_position
 	store.rebuild()
 	tap_key(KEY_E)
 	tap_key(KEY_2)
-	var panel = store.character_panel
 	if not panel.supplies.visible:
 		return "The alchemist must offer manuals and pills through conversation."
-	panel.offer_manuals[0].pressed.emit()
+	var black_paving := Vector2i(24691, 84594) - Vector2i(store.painted_tiles.position)
+	if store.ground.get_cell_source_id(black_paving) != TileArt.COBBLESTONE_SOURCE:
+		return "Black Crane's courtyard must be covered by the new stone tile atlas."
+	var black_yard := Vector2i(24695, 84594) - Vector2i(store.painted_tiles.position)
+	if store.ground.get_cell_atlas_coords(black_paving).y < TileArt.TEXTURE_PERIOD or store.ground.get_cell_atlas_coords(black_yard).y >= TileArt.TEXTURE_PERIOD:
+		return "The Black Crane shop path must be distinct from the neighboring courtyard."
+	if not panel.core_pill_button.visible or not panel.core_pill_button.disabled:
+		return "The Black Crane shop must show the recipe and disable it until the ingredients are present."
+	sim.beast_materials[BeastLoot.Item.CORE] = 1
+	sim.herbs[Market.CORE_LOTUS] = 1
+	panel.refresh()
+	if panel.core_pill_button.disabled:
+		return "Having a beast core and a rare lotus must unlock the commission button."
+	panel.core_pill_button.pressed.emit()
+	if hero.pills[Market.CORE_PILL_INDEX] != 1 or not panel.core_pill_button.disabled:
+		return "The alchemist must deliver one pill and consume both inputs."
+	hero.pills[Market.CORE_PILL_INDEX] = 0
+	var ice_manual: Button = panel.offer_buttons[&"manual_1"]
+	if not ice_manual.text.contains("2000"):
+		return "The Black Crane shop must display the price of Ice Foundation."
+	sim.silver = 2200
+	panel.refresh()
+	ice_manual.pressed.emit()
 	tap_key(KEY_B)
 	var scroll = panel.scroll
-	if scroll.current_page != 1 or not panel.supplies.visible or sim.scrolls[1] != 1:
-		return "Taking a manual from the alchemist must put it in the backpack."
+	if scroll.current_page != 1 or not panel.supplies.visible or sim.scrolls[1] != 1 or sim.silver != 200:
+		return "Buying a manual must deduct silver and put the manual in the backpack."
 	scroll.bag_action.pressed.emit()
 	if sim.scrolls[1] != 0 or hero.manual_levels[1] != 1:
 		return "The backpack must consume the scroll and teach the manual."
@@ -486,7 +832,7 @@ func check_background_simulation(view: Control) -> String:
 	scroll.ability_buttons[3].pressed.emit()
 	if not scroll.ability_detail.text.contains("5") or not scroll.ability_title.text.contains("Ледяная завеса"):
 		return "A locked ability must show its name and the manual level that opens it."
-	hero.practice(6.0, 1.0)
+	hero.practice(10.0, 1.0)
 	scroll.refresh()
 	if hero.manual_levels[1] < 5 or not scroll.ability_detail.text.contains("Мастерство · уровень 1"):
 		return "Actual meditation must update which abilities are open."
@@ -510,17 +856,24 @@ func check_background_simulation(view: Control) -> String:
 	if scroll.bag_action.disabled:
 		return "The backpack must enable the correct pill when the hero is ready."
 	scroll.bag_action.pressed.emit()
+	if not hero.breaking_through() or hero.pills[0] != 2 or not scroll.bag_action.disabled:
+		return "The backpack must start gathering qi and prevent a second attempt."
+	view._physics_process(hero.BREAKTHROUGH_GATHER_TIME + 0.01)
 	if hero.pills[0] != 1 or hero.pills[1] != 1:
 		return "The backpack action must consume only the chosen breakthrough pill."
 	tap_key(KEY_ESCAPE)
 	if panel.journal.visible or not panel.supplies.visible:
 		return "Escape must close only the topmost window."
-	var walker = sim.residents.back()
+	var walker = sim.residents[21]
 	var before_position: Vector2 = walker.point
+	var before_knowledge: float = resident.cultivation.manual_progress[0]
+	var walked := false
 	view.close_terrain()
-	for tick in 950:
+	for tick in int(sim.SECONDS_PER_DAY / 0.5):
 		view._physics_process(0.5)
-	if resident.cultivation.rank <= resident_rank or walker.point.distance_to(before_position) < 0.1:
+		walked = walked or walker.point.distance_to(before_position) >= 0.1
+	var gained_knowledge: bool = resident.cultivation.rank > resident_rank or resident.cultivation.manual_progress[0] > before_knowledge
+	if not gained_knowledge or not walked:
 		return "Residents must move and gain cultivation without an open terrain view."
 	var progress: int = resident.cultivation.rank
 	if sim.residents[17].cultivation != null or not sim.hero_greeted:
@@ -536,9 +889,18 @@ func check_building_doors(view: Control) -> String:
 	if cutaway == null:
 		return "The building interior must be drawn on the existing terrain view."
 	var interiors := {}
+	var pagoda_textures := {}
 	for index in view.town.buildings.size():
 		var building: Dictionary = view.town.buildings[index]
 		var interior = view.building_interiors[index]
+		if building.interior < 0:
+			var sprite := view.building_sprites[index] as Sprite2D
+			if sprite == null or sprite.texture == null:
+				return "Each pagoda must use its generated exterior sprite."
+			pagoda_textures[sprite.texture] = true
+			if view.has_solid_ground(building.foot - Vector2(0, 1.0)):
+				return "Pagodas must block movement through their base."
+			continue
 		var porch: float = interior.doorway.end.y - building.foot.y
 		var approach := maxf(1.3, porch + 0.25)
 		var steps := ceili((approach + 1.0) / 0.23)
@@ -571,6 +933,8 @@ func check_building_doors(view: Control) -> String:
 		send_key(KEY_S, false)
 		if cutaway.visible or not view.building_sprites[index].visible or view.hero_position.distance_to(outside) > 0.02:
 			return "Walking back out through the door must reveal the same exterior."
+	if pagoda_textures.size() != 2:
+		return "The city must display a different sprite for each pagoda."
 	return "" if interiors.size() == 5 else "The port needs five distinct room types."
 
 func check_city(view: Control) -> String:
@@ -600,17 +964,21 @@ func check_city(view: Control) -> String:
 		if resident.person_name.is_empty() or resident.personality.is_empty() or names.has(resident.person_name):
 			return "Every resident needs an individual name and personality."
 		names[resident.person_name] = true
+		if resident.home_city != 0:
+			continue
 		if not city.CITY.has_point(resident.point) or not view.has_solid_ground(resident.point):
-			return "Residents must spawn on walkable ground within the city: " + resident.person_name
+			return "Established White Crane residents must start on walkable ground within the city: " + resident.person_name
 		if resident.room == city.TAVERN:
 			tavern_count += 1
-		if resident.role == "Стражник":
+		if resident.role == "Стражник" and not resident.managed:
 			guards += 1
 			if resident.stage != "Не культивирует" or resident.point.distance_to(gate) > 5.0:
 				return "The guards must be mortals posted at the gate."
 		if resident.cultivation != null and resident.cultivation.rank == 1 and resident.room == city.LORD_HOUSE:
 			beginners += 1
 		if resident.cultivation != null and resident.cultivation.rank == 21 and resident.role == "Лорд города":
+			if resident.cultivation.active_manual != 2 or resident.cultivation.MANUALS[2].name != "Тихая вода":
+				return "The lord must cultivate the coastal Quiet Water manual."
 			lords += 1
 		if not resident.route.is_empty():
 			walker = resident
@@ -619,7 +987,8 @@ func check_city(view: Control) -> String:
 	if tavern_count != 11 or guards != 2 or beginners != 2 or lords != 1 or walker == null:
 		return "The town must include eleven people in the tavern, two mortal guards, two beginners, the lord and roaming townsfolk."
 	view.center = city.CITY.get_center()
-	view.zoom_level = 2
+	var camera_scale: float = view.tile_pixels
+	view.tile_pixels = 8.0
 	view.rebuild()
 	var before: Vector2 = walker.point
 	for step in 1200:
@@ -648,10 +1017,20 @@ func check_city(view: Control) -> String:
 			return "Townsfolk must walk while the hero is idle."
 	for resident in roaming:
 		if roaming[resident].size() != resident.route.size():
-			return "A roaming resident must visit every stop on their route."
+			return "A roaming resident must visit every stop on their route: %s (%s → %s)" % [resident.person_name, resident.point, resident.route[resident.next_stop]]
 		if walk_art[resident].size() < 7:
 			return "A roaming resident needs distinct walk frames for each direction: " + resident.person_name
-	view.hero_position = walker.point
+	view.tile_pixels = camera_scale
+	var street_point := Vector2.INF
+	for resident in roaming:
+		street_point = dialogue_approach(view, resident)
+		if street_point.is_finite():
+			walker = resident
+			break
+	if not street_point.is_finite():
+		return "A roaming townsperson must be reachable from the street."
+	view.hero_position = street_point
+	view.center = street_point
 	view.rebuild()
 	tap_key(KEY_E)
 	if view.get_node_or_null("TownConversation") == null:
@@ -666,6 +1045,20 @@ func check_city(view: Control) -> String:
 	if view.conversation.visible:
 		return "Escape must close the conversation without leaving the map."
 	return ""
+
+func dialogue_approach(view: Control, resident) -> Vector2:
+	for direction in [Vector2.DOWN, Vector2.UP, Vector2.LEFT, Vector2.RIGHT]:
+		var point: Vector2 = resident.point + direction * 1.8
+		# E also activates arenas and portals. Speak to the resident from outside their range.
+		if view.town.arenas.any(func(arena: Rect2): return arena.grow(1.0).has_point(point)):
+			continue
+		var near_portal := false
+		for portal in view.town.portals:
+			near_portal = near_portal or point.distance_squared_to(portal) <= 3.2 * 3.2
+		if not near_portal and view.has_solid_ground(point) \
+			and view.simulation.society.closest_person(point, 2.4, func(_person): return true) == resident:
+			return point
+	return Vector2.INF
 
 func check_town_dialogue(view: Control) -> String:
 	var gate: Vector2 = view.town.GATE
@@ -700,13 +1093,16 @@ func check_town_dialogue(view: Control) -> String:
 		openings[script[0]] = true
 		if resident.role != "Стражник":
 			continue
-		view.hero_position = resident.point
-		view.center = resident.point
+		var approach := dialogue_approach(view, resident)
+		if not approach.is_finite():
+			return "A guard must be reachable for dialogue: " + resident.person_name
+		view.hero_position = approach
+		view.center = approach
 		view.rebuild()
 		tap_key(KEY_E)
 		var question: String = view.conversation.line.text.to_lower()
 		if not view.conversation.visible or not question.contains("кто") or not question.contains("зачем"):
-			return "Each guard must ask who the player is and why they came."
+			return "Each guard must ask who the player is and why they came. %s at %s, hero at %s, dialogue %s." % [resident.person_name, resident.point, view.hero_position, question]
 		if view.conversation.answers.get_child_count() != 3:
 			return "The hero needs three answers for each guard."
 		tap_key(KEY_2)
@@ -757,6 +1153,97 @@ func check_outer_shoal(view: Control) -> String:
 		return "The shallow-to-deep transition must work without any sand in view."
 	return ""
 
+func check_journal_movement(view: Control) -> String:
+	var original_position: Vector2 = view.hero_position
+	var original_center: Vector2 = view.center
+	var original_world_position: Vector2 = view.simulation.hero_point
+	view.hero_position = Vector2(24672, 85661)
+	view.center = view.hero_position
+	view.simulation.hero_point = view.hero_position
+	view.rebuild()
+	for check in [[KEY_C, KEY_D, 0], [KEY_K, KEY_RIGHT, 3]]:
+		tap_key(check[0])
+		var before: Vector2 = view.hero_position
+		var camera: Vector2 = view.center
+		send_key(check[1], true)
+		view._physics_process(0.1)
+		send_key(check[1], false)
+		if not view.character_panel.is_page_open(check[2]):
+			return "The current journal page must stay open while walking."
+		var movement: Vector2 = view.hero_position - before
+		if movement.distance_to(Vector2(0.23, 0)) > 0.02 or (Vector2(view.center) - camera).distance_to(movement) > 0.02:
+			return "WASD and arrow keys must move the hero and camera with the journal open."
+	view.character_panel.close_all()
+	view.advance_hero(Vector2.ZERO, 0.1)
+	view.hero_position = original_position
+	view.center = original_center
+	view.simulation.hero_point = original_world_position
+	view.rebuild()
+	return ""
+
+func check_daylight(detail: Control) -> String:
+	var sim = detail.simulation
+	var previous: float = sim.elapsed
+	var tints: Array[Color] = []
+	for hour in [0.0, 5.0, 6.0, 7.0, 12.0, 18.0, 19.25, 21.0, 24.0]:
+		sim.elapsed = float(hour) * sim.SECONDS_PER_DAY / 24.0
+		detail._physics_process(0.0)
+		tints.append(detail.area.modulate)
+	sim.elapsed = previous
+	detail.rebuild()
+	if tints[4] != Color.WHITE or tints[0].r >= 0.7 or tints[0].b <= tints[0].r:
+		return "Noon must preserve the daytime palette and midnight must add a cool night tint."
+	if tints[0] != tints[1] or tints[0] != tints[7] or tints[0] != tints[8]:
+		return "Night lighting must persist through midnight and repeat on the next day."
+	if tints[3] != tints[4] or tints[5] != tints[4] or tints[2] == tints[0] or tints[2] == tints[4] \
+			or tints[6] == tints[0] or tints[6] == tints[4]:
+		return "Dawn and dusk must change the light between daytime and nighttime."
+	return ""
+
+func check_world_lights(detail: Control) -> String:
+	var sim = detail.simulation
+	var lanterns := get_nodes_in_group(&"street_lanterns")
+	var count_by_city := PackedInt32Array([0, 0])
+	for lantern in lanterns:
+		var point: Vector2 = detail.scenery_origin + lantern.position
+		var city: int = detail.town.city_at(point)
+		if city < 0 or detail.town.wall_at(point, 0.25) or detail.town.blocks(point, 0.25):
+			return "Street lanterns must stand in clear locations within city walls."
+		count_by_city[city] += 1
+		if lantern.light.enabled or lantern.light.texture == null:
+			return "Street lanterns must have a light texture and be unlit on the starting morning."
+		var light_mask: int = lantern.light.range_item_cull_mask
+		if (light_mask & detail.ground.light_mask) == 0 or (light_mask & detail.hero_status.light_mask) != 0:
+			return "Street lanterns must illuminate the terrain and leave the HUD readable."
+	if mini(count_by_city[0], count_by_city[1]) < 8:
+		return "Both Crane cities must have street lanterns."
+	var previous: float = sim.elapsed
+	sim.elapsed = 22.0 * sim.SECONDS_PER_DAY / 24.0
+	detail.rebuild()
+	for lantern in lanterns:
+		if not lantern.light.enabled or lantern.light.energy <= 0.0:
+			return "Street lanterns must light up at night."
+	var camp_point: Vector2 = detail.center + Vector2(3, -2)
+	sim.society.bands.append({"camp": camp_point, "members": [sim.residents[0]], "name": "Проверка лагеря"})
+	detail.rebuild()
+	var fires := get_nodes_in_group(&"bandit_campfires")
+	if fires.size() != 1 or fires[0].sprite.texture == null or not fires[0].light.enabled:
+		return "A bandit camp in view must show a textured campfire that lights the ground."
+	var flame := fires[0].sprite.material as ShaderMaterial
+	if flame == null:
+		return "The campfire must have a material that animates its flame."
+	var phase: float = flame.get_shader_parameter("flame_phase")
+	sim.elapsed += 0.13
+	detail._physics_process(0.0)
+	if flame.get_shader_parameter("flame_phase") == phase:
+		return "The campfire flame must animate as the world clock advances."
+	sim.society.bands.pop_back()
+	sim.elapsed = previous
+	detail.rebuild()
+	if not get_nodes_in_group(&"bandit_campfires").is_empty():
+		return "The campfire must disappear when the camp is removed."
+	return ""
+
 func check_hero_movement(view: Control) -> String:
 	if not InputMap.has_action("walk_east"):
 		return "The shore must bind keyboard walking actions."
@@ -797,6 +1284,15 @@ func check_hero_movement(view: Control) -> String:
 	send_key(KEY_RIGHT, false)
 	if view.hero_position.x <= before_arrow.x:
 		return "Arrow keys must move the same hero as WASD."
+	var hero = view.simulation.hero
+	var original_levels: PackedInt32Array = hero.manual_levels.duplicate()
+	hero.manual_levels = PackedInt32Array([10, 20, 30])
+	var before_bonus: Vector2 = view.hero_position
+	view.advance_hero(Vector2.RIGHT, 0.10)
+	var bonus_distance: float = view.hero_position.x - before_bonus.x
+	hero.manual_levels = original_levels
+	if absf(bonus_distance - 0.299) > 0.003:
+		return "All three mastered manuals must provide a total of 30 percent extra walking speed."
 	return check_sea_collision(view)
 
 func send_key(key: Key, pressed: bool) -> void:
@@ -832,26 +1328,20 @@ func check_sea_collision(view: Control) -> String:
 				return ""
 	return "The fixture must include a walkable tile bordering water."
 
-func check_trackpad_zoom(detail, cursor: Vector2) -> String:
-	var original_level: int = detail.zoom_level
-	var offset: Vector2 = cursor - detail.area.get_rect().get_center()
-	var world_anchor: Vector2 = detail.center + offset / detail.display_tile()
-	trackpad_scroll(cursor, Vector2(0.0, -0.6))
-	trackpad_scroll(cursor, Vector2(2.0, -0.6))
-	if detail.zoom_level != original_level:
-		return "Small vertical deltas and horizontal trackpad scroll must not trigger a zoom step."
-	trackpad_scroll(cursor, Vector2(0.0, -0.6))
-	if detail.zoom_level != original_level + 1:
-		return "Vertical trackpad deltas must accumulate and zoom in."
-	var zoomed_anchor: Vector2 = detail.center + offset / detail.display_tile()
-	if world_anchor.distance_to(zoomed_anchor) > 0.02:
-		return "Trackpad zoom must keep the same world point under the cursor."
-	trackpad_scroll(cursor, Vector2(0.0, 1.1))
-	if detail.zoom_level != original_level:
-		return "Reversing the trackpad gesture must zoom out without the previous direction's remainder."
-	trackpad_scroll(Vector2(50, 45), Vector2(0.0, -2.0))
-	if detail.zoom_level != original_level:
-		return "Trackpad scroll outside the terrain viewport must not change its zoom."
+func check_fixed_scale(detail: Control) -> String:
+	var center: Vector2 = detail.center
+	var initial_cells: int = detail.loaded_cells
+	var cursor: Vector2 = detail.area.get_global_rect().position + detail.area.size * Vector2(0.73, 0.31)
+	if detail.display_tile() != 40.0:
+		return "Every local map must open at the former maximum of 40 pixels per meter."
+	for button in [MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_UP]:
+		scroll(cursor, button)
+		if detail.display_tile() != 40.0 or detail.center != center or detail.loaded_cells != initial_cells:
+			return "The mouse wheel must leave the map scale, camera center and loaded cells fixed."
+	for delta in [Vector2(0, 2), Vector2(0, -2), Vector2(2, 0)]:
+		trackpad_scroll(cursor, delta)
+		if detail.display_tile() != 40.0 or detail.center != center or detail.loaded_cells != initial_cells:
+			return "Trackpad scroll must leave the map scale, camera center and loaded cells fixed."
 	return ""
 
 func trackpad_scroll(position: Vector2, delta: Vector2) -> void:
@@ -861,12 +1351,13 @@ func trackpad_scroll(position: Vector2, delta: Vector2) -> void:
 	root.push_input(gesture, true)
 
 func scroll(position: Vector2, button: MouseButton) -> void:
-	var wheel := InputEventMouseButton.new()
-	wheel.button_index = button
-	wheel.pressed = true
-	wheel.position = position
-	wheel.global_position = position
-	root.push_input(wheel, true)
+	for pressed in [true, false]:
+		var wheel := InputEventMouseButton.new()
+		wheel.button_index = button
+		wheel.pressed = pressed
+		wheel.position = position
+		wheel.global_position = position
+		root.push_input(wheel, true)
 
 func write_fixture(path: String, contents: String) -> bool:
 	var file := FileAccess.open(path, FileAccess.WRITE)

@@ -1,5 +1,4 @@
 shader_type canvas_item;
-render_mode unshaded;
 
 uniform sampler2D shore_samples : filter_linear, repeat_disable;
 uniform sampler2D land_samples : filter_linear, repeat_disable;
@@ -14,6 +13,12 @@ uniform float wet_sand_row;
 uniform float dry_sand_row;
 uniform float plains_row;
 uniform float tropics_row;
+
+varying vec4 terrain_tint;
+
+void vertex() {
+	terrain_tint = COLOR;
+}
 
 vec3 surface_color(vec2 world, float row) {
 	vec2 phase = fract(world / texture_period);
@@ -78,5 +83,5 @@ void fragment() {
 		vec3 tropics = surface_color(world, tropics_row);
 		color += (sand * land.r + plains * land.g + tropics * land.b) * (land_edge / land_sum);
 	}
-	COLOR = vec4(color / (shore_edge + land_edge + depth_edge), coverage);
+	COLOR = vec4(color / (shore_edge + land_edge + depth_edge), coverage) * terrain_tint;
 }

@@ -4,24 +4,44 @@ const Terrain = preload("res://terrain_generator.gd")
 const SEED := "41723"
 const REGION := 17
 const SPAWN := Vector2i(24672, 85661)
-const BOUNDS := Rect2i(24642, 85578, 66, 91)
 const GROVE := Rect2i(24642, 85627, 55, 42)
-const CITY := Rect2(24646, 85581, 58, 42)
+const CITY := Rect2(24646, 85551, 92, 72)
+const BLACK_CITY := Rect2(24620, 84558, 108, 82)
+const CITY_NAMES := ["Город Белого Журавля", "Город Чёрного Журавля"]
+const CITY_COLORS := [Color("e2d9be"), Color("c29a71")]
 const GATE := Vector2(24672, 85622.5)
+const NORTH_GATE := Vector2(24676.8, 85551.45)
+const BLACK_SOUTH_GATE := Vector2(24672, 84639.55)
+const BLACK_NORTH_GATE := Vector2(24672, 84558.45)
 const GATE_APPROACH := Rect2(GATE + Vector2(-2.4, 0.65), Vector2(4.8, 2.1))
+const BOAT_LANDING := Vector2(24672, 85661)
+const WHITE_STATUE := Vector2(24713, 85572)
+const BLACK_STATUE := Vector2(24694, 84618)
+const WHITE_PLAZA_RADIUS := 18.0
+const STATUE_BASE_RADIUS := 1.30
+const STATUE_RADIUS := 15.0
+const STATUE_BONUS := 0.70
+const CULTIVATION_SEATS := 16
+const PAVED_BOUNDS := Rect2(24610, 84542, 136, 1129)
 const TAVERN := 2
+const TAVERN_TEA_STALL := Vector2(24660.6, 85606.25)
 const TRADE := 3
 const ALCHEMIST := 4
 const LORD_HOUSE := 5
 const BARRACKS := 6
-const WALLS := [
-	Rect2(24646, 85581, 58, 0.9),
-	Rect2(24646, 85581, 0.9, 42),
-	Rect2(24703.1, 85581, 0.9, 42),
-	Rect2(24646, 85622, 23, 1),
-	Rect2(24675, 85622, 29, 1),
-]
+const BLACK_TAVERN := 7
+const BLACK_TRADE := 8
+const BLACK_ALCHEMIST := 9
+const BLACK_LORD_HOUSE := 10
+const BLACK_BARRACKS := 11
+const WALL_THICKNESS := 0.9
+const GATE_WIDTH := 6.0
+const GUARD_POST_X := 4.12
+const GUARD_POST_INSET := 2.04
+const WALL_RADII := [18.0, 21.0]
+const ARC_STEPS := 12
 const STREET_WIDTH := 2.8
+const DUEL_PAD_FRACTION := 0.30
 const STREETS := [
 	[Vector2(24660, 85664), Vector2(24660, 85658), Vector2(24670, 85657),
 		Vector2(24673.5, 85655), Vector2(24673.5, 85649.5)],
@@ -30,7 +50,97 @@ const STREETS := [
 	[Vector2(24658, 85598), Vector2(24658, 85593)],
 	[Vector2(24678, 85598), Vector2(24678, 85593)],
 	[Vector2(24661, 85610), Vector2(24661, 85616), Vector2(24692, 85616), Vector2(24692, 85612)],
+	[Vector2(24653, 85598), Vector2(24651, 85598), Vector2(24651, 85572), Vector2(24700, 85572)],
+	[Vector2(24696, 85598), Vector2(24720, 85598), Vector2(24720, 85588.5)],
+	[Vector2(24692, 85616), Vector2(24726, 85616), Vector2(24726, 85598), Vector2(24720, 85598)],
+	[BOAT_LANDING + Vector2(0, 4), BOAT_LANDING, Vector2(24666, 85657.5)],
+	[Vector2(24672, 84599), Vector2(24672, 84548)],
+	[Vector2(24632, 84599), Vector2(24724, 84599)],
+	[Vector2(24635, 84599), Vector2(24635, 84581)],
+	[Vector2(24652, 84599), Vector2(24652, 84594)],
+	[Vector2(24635, 84583), Vector2(24703, 84583)],
+	[Vector2(24655, 84583), Vector2(24655, 84577)],
+	[Vector2(24703, 84583), Vector2(24703, 84578)],
+	[Vector2(24691, 84599), Vector2(24691, 84591)],
+	[Vector2(24714, 84599), Vector2(24714, 84591)],
+	[Vector2(24724, 84599), Vector2(24724, 84628), Vector2(24718, 84628), Vector2(24718, 84624)],
+	[Vector2(24645, 84599), Vector2(24645, 84606)],
+	[Vector2(24672, 84618), Vector2(24679, 84618)],
+	[Vector2(24672, 85611), Vector2(24677, 85611)],
 ]
+const STREET_LANTERNS := [
+	[
+		GATE + Vector2(-4.2, -4.7), GATE + Vector2(4.2, -4.7),
+		NORTH_GATE + Vector2(-4.2, 4.7), NORTH_GATE + Vector2(4.2, 4.7),
+		Vector2(24662.5, 85613.5), Vector2(24682.2, 85614.6),
+		Vector2(24670.0, 85607.0), Vector2(24667.7, 85597.0),
+		Vector2(24655.0, 85596.5), Vector2(24692.0, 85596.3),
+		Vector2(24668.5, 85571.0), Vector2(24702.0, 85585.0),
+		Vector2(24724.0, 85585.0), Vector2(24713.0, 85554.5),
+	],
+	[
+		BLACK_SOUTH_GATE + Vector2(-4.2, -4.7), BLACK_SOUTH_GATE + Vector2(4.2, -4.7),
+		BLACK_NORTH_GATE + Vector2(-4.2, 4.7), BLACK_NORTH_GATE + Vector2(4.2, 4.7),
+		Vector2(24666.5, 84596.8), Vector2(24669.0, 84608.0), Vector2(24675.5, 84616.0),
+		Vector2(24647.0, 84596.5), Vector2(24689.0, 84596.0), Vector2(24717.0, 84596.0),
+		Vector2(24682.5, 84629.0), Vector2(24695.0, 84633.0), Vector2(24707.0, 84628.5),
+		Vector2(24662.5, 84612.0), Vector2(24654.0, 84580.0), Vector2(24702.0, 84581.0),
+	],
+]
+const FOREST_PATCHES := [
+	Rect2i(24592, 85523, 157, 52),
+	Rect2i(24639, 85335, 122, 91),
+	Rect2i(24588, 85110, 161, 98),
+	Rect2i(24566, 84815, 157, 109),
+	Rect2i(24588, 84647, 150, 88),
+	Rect2i(24592, 84515, 159, 38),
+]
+const RIDGE_NAMES := ["Гребень Серого Склона", "Зубцы Северного Ветра"]
+const RIDGE_ROUTE_MARGIN := 0.30
+# Each row traces the west flank, crest and east flank from north to south.
+const RIDGE_PROFILES := [
+	[
+		[Vector2(24553, 85430), Vector2(24553, 85430), Vector2(24553, 85430)],
+		[Vector2(24539, 85451), Vector2(24557, 85444), Vector2(24572, 85451)],
+		[Vector2(24553, 85478), Vector2(24574, 85465), Vector2(24593, 85472)],
+		[Vector2(24560, 85504), Vector2(24592, 85492), Vector2(24611, 85496)],
+		[Vector2(24583, 85526), Vector2(24607, 85519), Vector2(24626, 85515)],
+		[Vector2(24600, 85551), Vector2(24619, 85539), Vector2(24643, 85543)],
+		[Vector2(24630, 85561), Vector2(24630, 85561), Vector2(24630, 85561)],
+	],
+	[
+		[Vector2(24735, 84772), Vector2(24735, 84772), Vector2(24735, 84772)],
+		[Vector2(24705, 84803), Vector2(24729, 84791), Vector2(24755, 84794)],
+		[Vector2(24718, 84835), Vector2(24747, 84819), Vector2(24774, 84818)],
+		[Vector2(24725, 84863), Vector2(24753, 84848), Vector2(24784, 84844)],
+		[Vector2(24742, 84886), Vector2(24772, 84874), Vector2(24802, 84871)],
+		[Vector2(24756, 84917), Vector2(24791, 84901), Vector2(24813, 84899)],
+		[Vector2(24802, 84942), Vector2(24802, 84942), Vector2(24802, 84942)],
+	],
+]
+
+var city_areas: Array[Rect2] = [CITY, BLACK_CITY]
+var gates: Array[PackedVector2Array] = [
+	PackedVector2Array([GATE, NORTH_GATE]),
+	PackedVector2Array([BLACK_SOUTH_GATE, BLACK_NORTH_GATE]),
+]
+var portals := PackedVector2Array([Vector2(24672, 85598), Vector2(24672, 84599)])
+var statues := PackedVector2Array([WHITE_STATUE, BLACK_STATUE])
+var arenas: Array[Rect2] = [Rect2(24675, 85602, 11, 14), Rect2(24632, 84606, 29, 18)]
+var boat := Vector2(24665.5, 85668.5)
+var city_outlines: Array[PackedVector2Array] = []
+var walls: Array[PackedVector2Array] = []
+var wall_bounds: Array[Rect2] = []
+var streets: Array[PackedVector2Array] = []
+var ridges: Array[Dictionary] = []
+var _ridge_paths := AStar2D.new()
+var _cultivation_seats: Array[PackedVector2Array] = []
+var intercity_road := PackedVector2Array([
+	Vector2(24672, 85598), Vector2(24671.4, 85596), Vector2(24671.4, 85585),
+	Vector2(24672, 85581.45), Vector2(24672, 85572), NORTH_GATE, Vector2(24698, 85460),
+	Vector2(24698, 85265), Vector2(24652, 85085), Vector2(24652, 84855),
+	Vector2(24672, 84654), BLACK_SOUTH_GATE, Vector2(24672, 84599),
+])
 
 var buildings: Array[Dictionary] = [
 	{"name": "Портовый склад", "foot": Vector2(24658.5, 85655.5), "width": 8.5,
@@ -54,24 +164,69 @@ var buildings: Array[Dictionary] = [
 	{"name": "Казарма", "foot": Vector2(24692, 85612), "width": 12.0,
 		"interior": 4,
 		"footprint": Rect2(24686.6, 85605, 10.8, 7.0)},
+	{"name": "Таверна «Зёрна и дым»", "foot": Vector2(24652, 84594), "width": 17.0,
+		"interior": 1, "footprint": Rect2(24644.5, 84583.8, 15, 10.2)},
+	{"name": "Торговый двор", "foot": Vector2(24714, 84591), "width": 13.0,
+		"interior": 0, "footprint": Rect2(24708.4, 84583.9, 11.2, 7.1)},
+	{"name": "Лавка алхимика", "foot": Vector2(24691, 84591), "width": 11.0,
+		"interior": 2, "footprint": Rect2(24686.05, 84584.75, 9.9, 6.25)},
+	{"name": "Дом лорда", "foot": Vector2(24635, 84581), "width": 16.0,
+		"interior": 3, "footprint": Rect2(24627.8, 84571.75, 14.4, 9.25)},
+	{"name": "Казарма", "foot": Vector2(24718, 84624), "width": 12.0,
+		"interior": 4, "footprint": Rect2(24712.6, 84617, 10.8, 7.0)},
+	{"name": "Пагода Пепельных Облаков", "foot": Vector2(24655, 84577), "width": 12.0,
+		"interior": -1, "footprint": Rect2(24649, 84569, 12, 8), "pagoda_art": "res://art/pagoda-ash-clouds.png"},
+	{"name": "Пагода Восьми Ветров", "foot": Vector2(24703, 84578), "width": 15.0,
+		"interior": -1, "footprint": Rect2(24695.5, 84568, 15, 10), "pagoda_art": "res://art/pagoda-eight-winds.png"},
 ]
 var trees: Array[Dictionary] = []
 
 func _init(region: PackedVector2Array, terrain: Terrain) -> void:
-	var ground := terrain.generate_area(GROVE.position, GROVE.size)
+	for city in city_areas.size():
+		build_walls(city)
+	for street: Array in STREETS:
+		streets.append(PackedVector2Array(street))
+	streets.append(intercity_road)
+	for id in RIDGE_PROFILES.size():
+		var profile: Array = RIDGE_PROFILES[id]
+		var outline := PackedVector2Array()
+		var crest := PackedVector2Array()
+		for row: Array in profile:
+			outline.append(row[0])
+			crest.append(row[1])
+		for index in range(profile.size() - 2, 0, -1):
+			outline.append(profile[index][2])
+		var bounds := Rect2(outline[0], Vector2.ZERO)
+		for point in outline:
+			bounds = bounds.expand(point)
+		ridges.append({"name": RIDGE_NAMES[id], "outline": outline, "crest": crest, "bounds": bounds, "profile": profile})
+	build_ridge_paths(region, terrain)
+	for city in city_areas.size():
+		_cultivation_seats.append(place_cultivation_seats(city))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(SEED)
-	for y in range(2, GROVE.size.y - 2, 4):
-		for x in range(2, GROVE.size.x - 2, 4):
+	plant_grove(GROVE, 4, region, terrain, rng, false)
+	for patch: Rect2i in FOREST_PATCHES:
+		plant_grove(patch, 5, region, terrain, rng, true)
+
+func plant_grove(bounds: Rect2i, spacing: int, region: PackedVector2Array, terrain: Terrain, rng: RandomNumberGenerator, natural_edges: bool) -> void:
+	var ground := terrain.generate_area(bounds.position, bounds.size)
+	for y in range(2, bounds.size.y - 2, spacing):
+		for x in range(2, bounds.size.x - 2, spacing):
 			var local := Vector2i(x + rng.randi_range(-1, 1), y + rng.randi_range(-1, 1))
 			@warning_ignore("integer_division")
-			var material := ground[local.y * GROVE.size.x + local.x] / Terrain.VARIANTS
+			var material := ground[local.y * bounds.size.x + local.x] / Terrain.VARIANTS
 			if material != Terrain.Ground.PLAINS:
 				continue
-			var foot := Vector2(GROVE.position + local) + Vector2(0.5, 0.5)
+			var foot := Vector2(bounds.position + local) + Vector2(0.5, 0.5)
 			if not Geometry2D.is_point_in_polygon(foot, region) or foot.distance_to(Vector2(SPAWN)) < 3.2:
 				continue
-			if blocks(foot, 2.8) or is_street(foot, 2.1):
+			if natural_edges:
+				var cover := terrain.terrain_noise.get_noise_2dv(foot + Vector2(583, 172))
+				var edge := ((foot - Vector2(bounds.get_center())) / (Vector2(bounds.size) * 0.5)).length_squared()
+				if cover < lerpf(-0.49, 0.14, edge):
+					continue
+			if CITY.grow(3.0).has_point(foot) or blocks(foot, 2.8) or is_street(foot, 2.1) or ridge_at(foot, 1.5):
 				continue
 			trees.append({"foot": foot, "width": rng.randf_range(3.0, 5.2), "art": rng.randi_range(0, 1)})
 
@@ -86,10 +241,46 @@ static func from_world(world: Dictionary, terrain: Terrain) -> RefCounted:
 func blocks(point: Vector2, margin: float = 0.0) -> bool:
 	return building_at(point, margin) >= 0
 
+func build_walls(city: int) -> void:
+	var bounds := city_areas[city].grow(-WALL_THICKNESS * 0.5)
+	var radius: float = WALL_RADII[city]
+	var near := bounds.position + Vector2.ONE * radius
+	var far := bounds.end - Vector2.ONE * radius
+	var centers := [near, Vector2(far.x, near.y), far, Vector2(near.x, far.y)]
+	var outline := PackedVector2Array()
+	for corner in centers.size():
+		for step in range(ARC_STEPS + 1):
+			var angle := PI + (corner + float(step) / ARC_STEPS) * PI * 0.5
+			outline.append(centers[corner] + Vector2.from_angle(angle) * radius)
+	city_outlines.append(outline)
+	for index in outline.size():
+		var from := outline[index]
+		var to := outline[(index + 1) % outline.size()]
+		var opening := Vector2.INF
+		if from.y == to.y:
+			for gate in gates[city]:
+				if absf(gate.y - from.y) <= WALL_THICKNESS * 0.5 and gate.x > minf(from.x, to.x) and gate.x < maxf(from.x, to.x):
+					opening = Vector2(gate.x, from.y)
+					break
+		if opening.is_finite():
+			var half_gap := Vector2(GATE_WIDTH * 0.5 * signf(to.x - from.x), 0)
+			add_wall_section(from, opening - half_gap)
+			add_wall_section(opening + half_gap, to)
+		else:
+			add_wall_section(from, to)
+
+func add_wall_section(from: Vector2, to: Vector2) -> void:
+	walls.append(PackedVector2Array([from, to]))
+	wall_bounds.append(Rect2(from.min(to), (to - from).abs()))
+
 func wall_at(point: Vector2, margin: float = 0.0) -> bool:
-	for wall: Rect2 in WALLS:
-		if wall.grow(margin).has_point(point):
-			return true
+	var reach := maxf(WALL_THICKNESS * 0.5 + margin, 0.0)
+	for index in wall_bounds.size():
+		if wall_bounds[index].grow(reach + 0.001).has_point(point):
+			var section := walls[index]
+			var contact := Geometry2D.get_closest_point_to_segment(point, section[0], section[1])
+			if contact.distance_squared_to(point) <= reach * reach:
+				return true
 	return false
 
 func building_at(point: Vector2, margin: float) -> int:
@@ -101,9 +292,138 @@ func building_at(point: Vector2, margin: float) -> int:
 
 func is_street(point: Vector2, margin: float = 0.0) -> bool:
 	var radius := STREET_WIDTH * 0.5 + margin
-	for street: Array in STREETS:
+	for street in streets:
 		for index in range(street.size() - 1):
 			var closest := Geometry2D.get_closest_point_to_segment(point, street[index], street[index + 1])
 			if point.distance_squared_to(closest) <= radius * radius:
 				return true
+	return false
+
+func ridge_at(point: Vector2, margin: float = 0.0) -> bool:
+	return ridge_crossed(point, point, margin)
+
+func ridge_crossed(from: Vector2, to: Vector2, margin: float = 0.0) -> bool:
+	var sweep := Rect2(from, Vector2.ZERO).expand(to).grow(margin)
+	var distance_squared := margin * margin
+	for ridge in ridges:
+		var bounds: Rect2 = ridge.bounds
+		if not bounds.intersects(sweep, true):
+			continue
+		var outline: PackedVector2Array = ridge.outline
+		if Geometry2D.is_point_in_polygon(from, outline) or Geometry2D.is_point_in_polygon(to, outline):
+			return true
+		for index in outline.size():
+			var a := outline[index]
+			var b := outline[(index + 1) % outline.size()]
+			if Geometry2D.segment_intersects_segment(from, to, a, b) != null:
+				return true
+			var on_edge := Geometry2D.get_closest_point_to_segment(from, a, b)
+			if from.distance_squared_to(on_edge) <= distance_squared:
+				return true
+			if from == to:
+				continue
+			on_edge = Geometry2D.get_closest_point_to_segment(to, a, b)
+			var near_a := Geometry2D.get_closest_point_to_segment(a, from, to)
+			var near_b := Geometry2D.get_closest_point_to_segment(b, from, to)
+			if to.distance_squared_to(on_edge) <= distance_squared or a.distance_squared_to(near_a) <= distance_squared or b.distance_squared_to(near_b) <= distance_squared:
+				return true
+	return false
+
+func build_ridge_paths(region: PackedVector2Array, terrain: Terrain) -> void:
+	for ridge in ridges:
+		for outline in Geometry2D.offset_polygon(ridge.outline, 1.8):
+			for point in outline:
+				if not Geometry2D.is_point_in_polygon(point, region) or ridge_at(point, RIDGE_ROUTE_MARGIN):
+					continue
+				var tile := terrain.generate_area(Vector2i(point.floor()), Vector2i.ONE)[0]
+				if tile >= Terrain.Ground.BEACH * Terrain.VARIANTS:
+					add_ridge_path_point(point)
+
+func add_ridge_path_point(point: Vector2) -> int:
+	var id := _ridge_paths.get_available_point_id()
+	var existing := _ridge_paths.get_point_ids()
+	_ridge_paths.add_point(id, point)
+	for peer in existing:
+		if not ridge_crossed(point, _ridge_paths.get_point_position(peer), RIDGE_ROUTE_MARGIN):
+			_ridge_paths.connect_points(id, peer)
+	return id
+
+func ridge_detour(from: Vector2, to: Vector2) -> PackedVector2Array:
+	if not from.is_finite() or not to.is_finite():
+		return PackedVector2Array()
+	if not ridge_crossed(from, to, RIDGE_ROUTE_MARGIN):
+		return PackedVector2Array([to])
+	if ridge_at(from, RIDGE_ROUTE_MARGIN) or ridge_at(to, RIDGE_ROUTE_MARGIN):
+		return PackedVector2Array()
+	var start := add_ridge_path_point(from)
+	var finish := add_ridge_path_point(to)
+	var path := _ridge_paths.get_point_path(start, finish)
+	_ridge_paths.remove_point(start)
+	_ridge_paths.remove_point(finish)
+	if not path.is_empty():
+		path.remove_at(0)
+	return path
+
+func city_at(point: Vector2) -> int:
+	for city in city_areas.size():
+		if city_areas[city].has_point(point) and Geometry2D.is_point_in_polygon(point, city_outlines[city]):
+			return city
+	return -1
+
+func terrain_bonus(point: Vector2) -> float:
+	for statue in statues:
+		if point.distance_squared_to(statue) <= STATUE_RADIUS * STATUE_RADIUS:
+			return STATUE_BONUS
+	return 0.0
+
+func statue_base_at(point: Vector2, margin: float = 0.0) -> bool:
+	var radius := maxf(STATUE_BASE_RADIUS + margin, 0.0)
+	for statue in statues:
+		if point.distance_squared_to(statue) <= radius * radius:
+			return true
+	return false
+
+func place_cultivation_seats(city: int) -> PackedVector2Array:
+	const PER_RING := CULTIVATION_SEATS / 2
+	var seats := PackedVector2Array()
+	for ring in 2:
+		var radius := 5.2 if ring == 0 else (9.2 if city == 0 else 9.8)
+		var phase := 0.0 if city == 0 and ring == 0 else PI / PER_RING
+		for ordinal in PER_RING:
+			var angle := phase + TAU * float(ordinal) / PER_RING
+			for shift in [0.0, -0.10, 0.10, -0.20, 0.20]:
+				var seat := statues[city] + Vector2.from_angle(angle + shift) * radius
+				if not seat_is_clear(city, seat, seats):
+					continue
+				seats.append(seat)
+				break
+	return seats
+
+func seat_is_clear(city: int, seat: Vector2, seats: PackedVector2Array) -> bool:
+	if not city_areas[city].has_point(seat) or wall_at(seat, 0.7) or blocks(seat, 0.7) or statue_base_at(seat, 0.7):
+		return false
+	if portals[city].distance_squared_to(seat) <= 3.6 * 3.6 or arenas[city].grow(0.7).has_point(seat):
+		return false
+	for placed in seats:
+		if placed.distance_squared_to(seat) <= 2.0 * 2.0:
+			return false
+	return true
+
+func cultivation_seat(city: int, ordinal: int) -> Vector2:
+	var seats := _cultivation_seats[city]
+	return seats[posmod(ordinal, seats.size())] if not seats.is_empty() else Vector2.INF
+
+func duel_pad(city: int, opponent: bool) -> Vector2:
+	var arena := arenas[city]
+	var offset := arena.size.y * DUEL_PAD_FRACTION
+	return arena.get_center() + Vector2(0, -offset if opponent else offset)
+
+func paved_at(point: Vector2) -> bool:
+	if not PAVED_BOUNDS.has_point(point):
+		return false
+	if point.distance_squared_to(WHITE_STATUE) <= WHITE_PLAZA_RADIUS * WHITE_PLAZA_RADIUS or is_street(point) or blocks(point, 0.6):
+		return true
+	for city in city_areas.size():
+		if point.distance_squared_to(portals[city]) <= 16.0 or arenas[city].has_point(point):
+			return true
 	return false

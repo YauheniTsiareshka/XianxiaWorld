@@ -1,6 +1,8 @@
 extends RefCounted
 
 const Cultivation = preload("res://cultivation_state.gd")
+const BeastLoot = preload("res://beast_loot.gd")
+const RasterArt = preload("res://raster_art.gd")
 
 const PAPER := Color("f0e2c6")
 const BINDING := Color("e6d5b3")
@@ -9,7 +11,25 @@ const INK := Color("372b20")
 const MUTED := Color("6b5540")
 const RULE := Color("b69a70")
 const JADE := Color("466650")
-const TINTS := [Color("638a70"), Color("618797"), Color("af8050")]
+const TINTS := [Color("638a70"), Color("618797"), Color("408c87")]
+const WATER_ICONS := "res://art/quiet-water-icons.png"
+const QUIET_WATER := 2
+const LOCKED := -1
+const HIDE_PIXELS := [
+	"............", ".01......10.", ".032....230.", "..03211230..",
+	"...0333330..", "...0322330..", "..03322330..", ".0323344330.",
+	".0323443320.", "..01332310..", "....0000....", "............",
+]
+const FANG_PIXELS := [
+	"............", ".....1000...", "....023330..", "...0244430..",
+	"..0244320...", "..0343210...", "..034320....", "..03420.....",
+	"..0320......", "..020.......", "...0........", "............",
+]
+const CORE_PIXELS := [
+	"............", "......1.....", "....1001....", "...023320...",
+	"..02344420..", "..02433420..", "..02434320..", "..02343220..",
+	"...022210...", "....1001....", "............", "............",
+]
 
 static func box(fill: Color, rim: Color, padding: float = 0.0) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
@@ -66,23 +86,81 @@ static func item_icon(book: bool, tint: Color) -> ImageTexture:
 		image.fill_rect(Rect2i(7, 19, 8, 2), tint.darkened(0.26))
 	return ImageTexture.create_from_image(image)
 
+static func beast_material_icon(item: int) -> ImageTexture:
+	var pixels := HIDE_PIXELS
+	var shade := Color("77838a")
+	match item:
+		BeastLoot.Item.WOLF_FANG:
+			pixels = FANG_PIXELS
+			shade = Color("c1c4b8")
+		BeastLoot.Item.BEAR_HIDE:
+			shade = Color("8c5a3b")
+		BeastLoot.Item.BEAR_FANG:
+			pixels = FANG_PIXELS
+			shade = Color("b18c5a")
+		BeastLoot.Item.CORE:
+			pixels = CORE_PIXELS
+			shade = Color("a65abd")
+	var palette := [shade.darkened(0.66), shade.darkened(0.34), shade, shade.lightened(0.32), shade.lightened(0.67)]
+	var art := Image.create_empty(24, 24, false, Image.FORMAT_RGBA8)
+	for y in pixels.size():
+		for x in pixels[y].length():
+			var pixel: String = pixels[y][x]
+			if pixel != ".":
+				art.fill_rect(Rect2i(x * 2, y * 2, 2, 2), palette[int(pixel)])
+	return ImageTexture.create_from_image(art)
+
+static func manual_icon(manual: int) -> Texture2D:
+	if manual == QUIET_WATER:
+		var emblem := atlas_icon(0)
+		if emblem != null:
+			return emblem
+	return item_icon(true, TINTS[manual])
+
+static func technique_ability_icon(id: int) -> Texture2D:
+	var manual := Cultivation.ability_manual(id)
+	var kind := Cultivation.ability_kind(id)
+	if manual == QUIET_WATER:
+		var water := atlas_icon(kind + 1)
+		if water != null:
+			return water
+	elif manual == 1 and kind == Cultivation.AbilityType.MOVEMENT:
+		var ice := atlas_icon(5)
+		if ice != null:
+			return ice
+	return ability_icon(kind, TINTS[manual])
+
+static func atlas_icon(index: int) -> Texture2D:
+	var frames := RasterArt.grid_frames(WATER_ICONS, 3, 2)
+	return frames[index] if index < frames.size() else null
+
 static func ability_icon(kind: int, tint: Color) -> ImageTexture:
 	var image := Image.create_empty(22, 24, false, Image.FORMAT_RGBA8)
 	var outline := tint.darkened(0.45)
 	match kind:
-		0:
+		Cultivation.AbilityType.ATTACK:
 			for line in 11:
 				image.fill_rect(Rect2i(16 - line, 4 + line, 3, 3), outline)
 				image.set_pixel(17 - line, 4 + line, tint.lightened(0.35))
 			image.fill_rect(Rect2i(4, 14, 8, 2), outline)
 			image.fill_rect(Rect2i(4, 17, 4, 3), tint)
-		1:
+		Cultivation.AbilityType.DEFENCE:
 			image.fill_rect(Rect2i(5, 5, 12, 12), outline)
 			image.fill_rect(Rect2i(7, 17, 8, 2), outline)
 			image.fill_rect(Rect2i(9, 19, 4, 2), outline)
 			image.fill_rect(Rect2i(7, 7, 8, 9), tint)
 			image.fill_rect(Rect2i(9, 16, 4, 2), tint)
 			image.fill_rect(Rect2i(10, 8, 2, 6), tint.lightened(0.45))
+		Cultivation.AbilityType.MOVEMENT:
+			for line in 7:
+				var x := 5 + absi(line - 3)
+				image.fill_rect(Rect2i(x, 8 + line, 4, 2), outline)
+				image.fill_rect(Rect2i(x + 6, 8 + line, 4, 2), tint)
+		Cultivation.AbilityType.ESCAPE:
+			image.fill_rect(Rect2i(5, 6, 11, 13), outline)
+			image.fill_rect(Rect2i(7, 8, 7, 11), tint)
+			image.fill_rect(Rect2i(9, 10, 3, 9), Color.TRANSPARENT)
+			image.fill_rect(Rect2i(12, 14, 7, 2), tint.lightened(0.35))
 		_:
 			image.fill_rect(Rect2i(7, 5, 8, 9), outline)
 			image.fill_rect(Rect2i(9, 7, 4, 5), Color.TRANSPARENT)
@@ -103,17 +181,48 @@ static func drag_ability(source: Control, id: int, icon: Texture2D) -> Dictionar
 	return {"ability_id": id}
 
 static func ability_parameters(hero: Cultivation, id: int) -> String:
-	var cost := "Ци %.1f · подготовка %.2f с" % [hero.ability_cost(id), hero.ability_prepare_time(id)]
-	if Cultivation.ability_kind(id) == Cultivation.AbilityType.ATTACK:
-		return cost + "\nДальность %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)]
-	return cost + "\n+%.0f к поглощению · %.1f с" % [hero.ability_power(id), hero.ability_duration(id)]
+	var kind := Cultivation.ability_kind(id)
+	var rows := PackedStringArray()
+	if Cultivation.is_active_ability(id):
+		rows.append("Ци %.1f · подготовка %.2f с" % [hero.ability_cost(id), hero.ability_prepare_time(id)])
+	match kind:
+		Cultivation.AbilityType.ATTACK:
+			rows.append("Дальность %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)])
+		Cultivation.AbilityType.DEFENCE:
+			rows.append("+%.0f к поглощению · %.1f с" % [hero.ability_power(id), hero.ability_duration(id)])
+		Cultivation.AbilityType.MOVEMENT:
+			rows.append("Дальность %.1f м" % hero.ability_range(id))
+			rows.append("Телепорт от курсора." if Cultivation.aims_away_from_cursor(id) else "Телепорт к курсору.")
+		Cultivation.AbilityType.ESCAPE:
+			rows.append("Дальность %.1f м" % hero.ability_range(id))
+	var cooldown := hero.ability_cooldown(id)
+	if cooldown > 0.0:
+		rows.append("Перезарядка %.1f с" % cooldown)
+	return "\n".join(rows)
 
 static func ability_tooltip(hero: Cultivation, id: int) -> String:
 	var manual: Dictionary = Cultivation.MANUALS[Cultivation.ability_manual(id)]
 	var kind := Cultivation.ability_kind(id)
 	var ability: Dictionary = Cultivation.ability_definition(id)
-	var tooltip := "%s\n%s · %s\n%s" % [ability.name, Cultivation.ABILITY_TYPES[kind], manual.name, ability.description]
-	var mastery := hero.ability_mastery(id)
-	if mastery == 0:
+	var tooltip := "%s\n%s · %s\n%s" % [
+		ability.name, Cultivation.ABILITY_TYPES[kind], manual.name, wrap_description(ability.description),
+	]
+	if not hero.knows_ability(id):
 		return tooltip + "\nОткроется при освоении %d" % Cultivation.ABILITY_UNLOCK_LEVELS[kind]
-	return tooltip + "\n\nМастерство · уровень %d\n%s" % [mastery, ability_parameters(hero, id)]
+	if Cultivation.is_active_ability(id):
+		tooltip += "\n\nМастерство · уровень %d" % hero.ability_mastery(id)
+	var parameters := ability_parameters(hero, id)
+	if not parameters.is_empty():
+		tooltip += "\n" + parameters
+	return tooltip
+
+static func wrap_description(description: String) -> String:
+	var lines := PackedStringArray()
+	var line := ""
+	for word in description.split(" ", false):
+		if line.length() + 1 + word.length() > 56 and not line.is_empty():
+			lines.append(line)
+			line = ""
+		line += word if line.is_empty() else " " + word
+	lines.append(line)
+	return "\n".join(lines)

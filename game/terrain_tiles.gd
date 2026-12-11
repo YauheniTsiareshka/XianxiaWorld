@@ -5,8 +5,11 @@ const RasterArt = preload("res://raster_art.gd")
 const TILE_PIXELS := 16
 const FEATURE_PIXELS := 40
 const COAST_SOURCE := 2
+const COBBLESTONE_SOURCE := 3
 const TEXTURE_PERIOD := 8
+const COBBLESTONE_PATH_TINT := Color("bdab89")
 const COAST_SHEET := "res://art/coast-materials.png"
+const COBBLESTONE_SHEET := "res://art/city-cobblestone.png"
 const COAST_SWATCHES := {
 	Terrain.Ground.DEEP_WATER: Vector2i(0, 0), Terrain.Ground.SHALLOW_WATER: Vector2i(1, 0),
 	Terrain.Ground.BEACH: Vector2i(2, 0), Terrain.Ground.PLAINS: Vector2i(0, 1),
@@ -31,8 +34,8 @@ static func create_set() -> TileSet:
 		draw_feature(props, feature)
 	add_atlas(tile_set, 1, props, FEATURE_PIXELS, Vector2i(Terrain.Feature.size(), 1))
 	var coast := RasterArt.read_png(COAST_SHEET)
+	var span := TILE_PIXELS * TEXTURE_PERIOD
 	if coast != null:
-		var span := TILE_PIXELS * TEXTURE_PERIOD
 		var atlas := Image.create_empty(span, span * COAST_SWATCHES.size(), false, Image.FORMAT_RGBA8)
 		var swatch_size := Vector2i(Vector2(coast.get_size()) / Vector2(3, 2))
 		for material in COAST_SWATCHES:
@@ -40,13 +43,25 @@ static func create_set() -> TileSet:
 			var swatch := coast.get_region(Rect2i(slot * swatch_size, swatch_size))
 			write_periodic_surface(atlas, swatch, (slot.y * 3 + slot.x) * span, span)
 		add_atlas(tile_set, COAST_SOURCE, atlas, TILE_PIXELS, Vector2i(TEXTURE_PERIOD, TEXTURE_PERIOD * COAST_SWATCHES.size()))
+	var cobblestone := RasterArt.read_png(COBBLESTONE_SHEET)
+	if cobblestone != null:
+		var paving := Image.create_empty(span, span * 2, false, Image.FORMAT_RGBA8)
+		write_periodic_surface(paving, cobblestone, 0, span)
+		for y in span:
+			for x in span:
+				paving.set_pixel(x, y + span, paving.get_pixel(x, y).lerp(COBBLESTONE_PATH_TINT, 0.60))
+		add_atlas(tile_set, COBBLESTONE_SOURCE, paving, TILE_PIXELS, Vector2i(TEXTURE_PERIOD, TEXTURE_PERIOD * 2))
 	return tile_set
+
+static func cobblestone_tile(tile: Vector2i, path: bool) -> Vector2i:
+	return periodic_tile(tile) + (Vector2i(0, TEXTURE_PERIOD) if path else Vector2i.ZERO)
+
+static func periodic_tile(tile: Vector2i) -> Vector2i:
+	return Vector2i(posmod(tile.x, TEXTURE_PERIOD), posmod(tile.y, TEXTURE_PERIOD))
 
 static func coast_tile(material: int, tile: Vector2i) -> Vector2i:
 	var slot: Vector2i = COAST_SWATCHES[material]
-	var column := posmod(tile.x, TEXTURE_PERIOD)
-	var row := posmod(tile.y, TEXTURE_PERIOD) + (slot.y * 3 + slot.x) * TEXTURE_PERIOD
-	return Vector2i(column, row)
+	return periodic_tile(tile) + Vector2i(0, (slot.y * 3 + slot.x) * TEXTURE_PERIOD)
 
 static func write_periodic_surface(output: Image, swatch: Image, origin_y: int, span: int) -> void:
 	swatch.resize(span, span, Image.INTERPOLATE_LANCZOS)

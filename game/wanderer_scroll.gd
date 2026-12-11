@@ -2,13 +2,19 @@ extends HBoxContainer
 
 signal page_changed
 signal cast_started
+signal aim_requested(ability_id: int)
 
 const Cultivation = preload("res://cultivation_state.gd")
+const Market = preload("res://region_market.gd")
+const BeastLoot = preload("res://beast_loot.gd")
+const HeroAbilities = preload("res://hero_abilities.gd")
 const Simulation = preload("res://world_simulation.gd")
 const Style = preload("res://wanderer_scroll_style.gd")
+const HerbArt = preload("res://raster_art.gd")
 const RasterArt = preload("res://raster_art.gd")
 const WIDTH := 846.0
-const BAG_SLOTS := 12
+const BAG_SLOTS := 20
+const MEDICINE_TINTS := [Color("a25f4d"), Color("53878c"), Color("ad3e45"), Color("4261a6")]
 
 enum Page { ATTRIBUTES, BACKPACK, TECHNIQUES, ABILITIES }
 
@@ -44,6 +50,7 @@ var bag_slots: Array[Button] = []
 var slot_counts: Array[Label] = []
 var selected_item := -1
 var bag_count := Label.new()
+var bag_silver := Label.new()
 var bag_icon := TextureRect.new()
 var bag_title := Label.new()
 var bag_detail := Label.new()
@@ -94,9 +101,6 @@ func _ready() -> void:
 		illustration.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		illustration.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		sidebar.add_child(illustration)
-	var place := Label.new()
-	label_in(sidebar, place, "Порт Белой Цапли", 13, true)
-	place.add_theme_color_override("font_color", Style.MUTED)
 
 	var sheet := make_panel(self, Style.PAPER, 13)
 	sheet.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -190,7 +194,7 @@ func build_attributes(page: VBoxContainer) -> void:
 	attributes.add_theme_constant_override("h_separation", 20)
 	attributes.add_theme_constant_override("v_separation", 5)
 	details.add_child(attributes)
-	for caption in ["Атака", "Поглощение", "Талант", "Познание"]:
+	for caption in ["Атака", "Поглощение", "Талант", "Познание", "Скорость познания"]:
 		var stat_name := Label.new()
 		stat_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		label_in(attributes, stat_name, caption)
@@ -218,15 +222,22 @@ func refresh_attributes(hero: Cultivation) -> void:
 	stat_values[1].text = "%.0f" % simulation.abilities.effective_absorption(hero)
 	stat_values[2].text = "%.2f" % hero.talent
 	stat_values[3].text = "+%d%%" % hero.knowledge_bonus_percent()
-	active_text.text = "Активная техника\n" + Cultivation.MANUALS[hero.active_manual].name
+	stat_values[4].text = simulation.knowledge_rate_text()
+	var has_manual := hero.active_manual >= 0
+	active_text.text = "Активная техника\n" + Cultivation.MANUALS[hero.active_manual].name if has_manual else "Техника ещё не изучена"
 	health_text.text = "Здоровье  %.0f / %.0f" % [hero.hp, hero.max_hp()]
 	health_bar.max_value = hero.max_hp()
 	health_bar.value = hero.hp
 	qi_text.text = "Запас ци  %.0f / %.0f" % [hero.qi, hero.max_qi()]
 	qi_bar.max_value = hero.max_qi()
 	qi_bar.value = hero.qi
-	show_practice(hero, hero.active_manual, practice_text, practice_bar)
+	practice_bar.visible = has_manual
+	if has_manual:
+		show_practice(hero, hero.active_manual, practice_text, practice_bar)
+	else:
+		practice_text.text = "Изучи мануал в рюкзаке · B"
 	meditation.text = "Остановить · M" if simulation.hero_meditating else "Медитация · M"
+	meditation.disabled = not has_manual
 	if simulation.hero_meditating and simulation.meditation_ability >= 0:
 		practice_text.text += "\n" + simulation.meditation_label()
 
@@ -245,6 +256,7 @@ func build_backpack(page: VBoxContainer) -> void:
 		button.custom_minimum_size = Vector2(36, 45)
 		button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.gui_input.connect(learn_manual_on_double_click.bind(slot))
 		bag_slots.append(button)
 		var count := Label.new()
 		count.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -257,6 +269,8 @@ func build_backpack(page: VBoxContainer) -> void:
 		count.offset_top = -19.0
 		count.offset_bottom = -2.0
 		slot_counts.append(count)
+	label_in(inventory, bag_silver)
+	bag_silver.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var details := make_panel(grid, Style.INSET)
 	bag_icon.custom_minimum_size = Vector2(48, 47)
 	bag_icon.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -268,17 +282,27 @@ func build_backpack(page: VBoxContainer) -> void:
 	label_in(details, bag_detail)
 	bag_action.pressed.connect(use_selected_item)
 	details.add_child(bag_action)
-	for index in range(1, Cultivation.MANUALS.size()):
+	for index in Cultivation.MANUALS.size():
 		bag_items.append({
 			"kind": "manual", "index": index,
 			"name": "Мануал «%s»" % Cultivation.MANUALS[index].name,
-			"icon": Style.item_icon(true, Style.TINTS[index]),
+			"icon": Style.manual_icon(index),
 		})
 	for index in Cultivation.PILLS.size():
 		bag_items.append({
 			"kind": "pill", "index": index,
 			"name": Cultivation.PILLS[index], "icon": Style.item_icon(false, Style.TINTS[index]),
 		})
+	for index in Market.MEDICINE_NAMES.size():
+		bag_items.append({
+			"kind": "medicine", "index": index,
+			"name": Market.MEDICINE_NAMES[index], "icon": Style.item_icon(false, MEDICINE_TINTS[index]),
+		})
+	for index in Market.HERB_NAMES.size():
+		bag_items.append({"kind": "herb", "index": index, "name": Market.HERB_NAMES[index], "icon": HerbArt.herb_frame(index)})
+	for index in BeastLoot.NAMES.size():
+		bag_items.append({"kind": "beast_material", "index": index, "name": BeastLoot.NAMES[index],
+			"icon": Style.beast_material_icon(index)})
 
 func refresh_backpack(hero: Cultivation) -> void:
 	occupied_slots.clear()
@@ -289,6 +313,7 @@ func refresh_backpack(hero: Cultivation) -> void:
 	if not occupied_slots.has(selected_item):
 		selected_item = -1 if occupied_slots.is_empty() else occupied_slots[0]
 	bag_count.text = "ПРЕДМЕТЫ   ·   Ячеек занято: %d" % occupied_slots.size()
+	bag_silver.text = "Серебро · %d" % simulation.silver
 	for slot in bag_slots.size():
 		var button := bag_slots[slot]
 		var occupied := slot < occupied_slots.size()
@@ -303,12 +328,12 @@ func refresh_backpack(hero: Cultivation) -> void:
 		var item := bag_items[occupied_slots[slot]]
 		var count := quantity(item, hero)
 		button.icon = item.icon
-		button.text = ""
+		button.text = "♧" if item.kind == "herb" else ""
 		slot_counts[slot].text = "×%d" % count
 		slot_counts[slot].visible = count > 1
 		button.tooltip_text = "%s ×%d" % [item.name, count]
-	bag_icon.visible = selected_item >= 0
-	bag_action.visible = selected_item >= 0
+	bag_icon.hide()
+	bag_action.hide()
 	if selected_item < 0:
 		bag_title.text = "Рюкзак пуст"
 		bag_detail.text = ""
@@ -316,37 +341,76 @@ func refresh_backpack(hero: Cultivation) -> void:
 	var item := bag_items[selected_item]
 	var index: int = item.index
 	bag_icon.texture = item.icon
+	bag_icon.visible = bag_icon.texture != null
 	bag_title.text = "%s ×%d" % [item.name, quantity(item, hero)]
-	if item.kind == "manual":
-		bag_detail.text = "Открывает технику «%s»." % Cultivation.MANUALS[index].name
-		bag_action.text = "Изучить мануал"
-		bag_action.disabled = false
-	else:
-		bag_detail.text = "Для перехода на стадию «%s».\nТребуется %s, уровень 10 и готовность 100 из 100." % [
-			Cultivation.STAGES[index + 1], Cultivation.STAGES[index],
-		]
-		bag_action.text = "Применить"
-		bag_action.disabled = hero.realm() != index or not hero.can_break_through()
-		if not bag_action.disabled:
-			bag_detail.text += "\nШанс прорыва %.0f%%." % (hero.chance() * 100.0)
+	bag_action.visible = item.kind in ["manual", "pill", "medicine"]
+	match item.kind:
+		"manual":
+			bag_detail.text = "Открывает технику «%s». Двойной щелчок по книге — изучить." % Cultivation.MANUALS[index].name
+			bag_action.text = "Изучить мануал"
+			bag_action.disabled = false
+		"pill":
+			bag_detail.text = "Для перехода на стадию «%s».\nТребуется %s, уровень 10 и готовность 100 из 100." % [
+				Cultivation.STAGES[index + 1], Cultivation.STAGES[index],
+			]
+			bag_action.text = "Применить"
+			bag_action.disabled = hero.realm() != index or not hero.can_break_through()
+			if not bag_action.disabled:
+				bag_detail.text += "\nШанс прорыва %.0f%%." % (hero.chance() * 100.0)
+		"medicine":
+			bag_action.text = "Принять пилюлю"
+			if Market.is_qi_medicine(index):
+				bag_detail.text = "Восстанавливает до %.0f ци. Каждый приём пилюли ци уменьшает восстановление от следующей на %d п. п. Перерыв в %.0f игровых часов сбрасывает штраф." % [
+					Market.MEDICINE_AMOUNTS[index], Market.QI_PENALTY_PERCENT, Market.QI_TOLERANCE_HOURS,
+				]
+				bag_action.disabled = hero.hp <= 0.0 or hero.qi >= hero.max_qi()
+			else:
+				bag_detail.text = "Восстанавливает до %.0f здоровья." % Market.MEDICINE_AMOUNTS[index]
+				bag_action.disabled = hero.hp <= 0.0 or hero.hp >= hero.max_hp()
+		"herb":
+			bag_detail.text = "Можно сдать алхимику по заказу на травы."
+			if index == Market.CORE_LOTUS:
+				bag_detail.text += "\nАлхимик Чёрного Журавля варит из лотоса и ядра зверя Пилюлю ядра."
+		"beast_material":
+			if index == BeastLoot.Item.CORE:
+				bag_detail.text = "Алхимик Чёрного Журавля сварит Пилюлю ядра, если есть Звёздный лотос."
+			else:
+				bag_detail.text = "Смотритель торгового поста Белого Журавля купит за %d серебра." % Market.HUNT_PRICES[index]
 
 func quantity(item: Dictionary, hero: Cultivation) -> int:
-	return simulation.scrolls[item.index] if item.kind == "manual" else hero.pills[item.index]
+	match item.kind:
+		"manual": return simulation.scrolls[item.index]
+		"pill": return hero.pills[item.index]
+		"medicine": return simulation.medicines[item.index]
+		"herb": return simulation.herbs[item.index]
+		"beast_material": return simulation.beast_materials[item.index]
+	return 0
 
 func select_item(slot: int) -> void:
 	if slot < occupied_slots.size():
 		selected_item = occupied_slots[slot]
 		refresh()
 
+func learn_manual_on_double_click(event: InputEvent, slot: int) -> void:
+	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed or not event.double_click:
+		return
+	if slot >= occupied_slots.size() or bag_items[occupied_slots[slot]].kind != "manual":
+		return
+	bag_slots[slot].accept_event()
+	select_item(slot)
+	use_selected_item()
+
 func use_selected_item() -> void:
-	if selected_item < 0 or bag_action.disabled:
+	if selected_item < 0 or not bag_action.visible or bag_action.disabled:
 		return
 	var item := bag_items[selected_item]
 	if item.kind == "manual":
 		if simulation.study_scroll(item.index):
 			select_technique(item.index)
 			return
-	elif simulation.hero.realm() == item.index:
+	elif item.kind == "medicine":
+		simulation.consume_medicine(item.index)
+	elif item.kind == "pill" and simulation.hero.realm() == item.index:
 		simulation.break_through()
 	refresh()
 
@@ -355,7 +419,7 @@ func build_techniques(page: VBoxContainer) -> void:
 	var learned := make_panel(grid, Style.PAPER)
 	for index in Cultivation.MANUALS.size():
 		var button := make_choice("", learned, select_technique.bind(index))
-		button.icon = Style.item_icon(true, Style.TINTS[index])
+		button.icon = Style.manual_icon(index)
 		technique_buttons.append(button)
 	var detail := make_panel(grid, Style.INSET)
 	label_in(detail, technique_title, "", 21, true)
@@ -368,7 +432,7 @@ func build_techniques(page: VBoxContainer) -> void:
 	detail.add_child(activate_technique)
 
 func refresh_techniques(hero: Cultivation) -> void:
-	if hero.manual_levels[selected_technique] == 0:
+	if selected_technique < 0 or hero.manual_levels[selected_technique] == 0:
 		selected_technique = hero.active_manual
 	for index in technique_buttons.size():
 		var button := technique_buttons[index]
@@ -378,19 +442,30 @@ func refresh_techniques(hero: Cultivation) -> void:
 		button.text = "%s\nОсвоение %d / %d%s" % [manual.name, hero.manual_levels[index], manual.ceiling, active]
 		button.tooltip_text = button.text
 		button.set_pressed_no_signal(index == selected_technique)
+	technique_progress.visible = selected_technique >= 0
+	technique_abilities.visible = selected_technique >= 0
+	if selected_technique < 0:
+		technique_title.text = "Техники ещё не изучены"
+		technique_detail.text = "Изучи мануал в рюкзаке · B"
+		activate_technique.hide()
+		return
 	var manual: Dictionary = Cultivation.MANUALS[selected_technique]
 	@warning_ignore("integer_division")
 	var realm: int = manual.ceiling / 10 - 1
 	technique_title.text = manual.name
 	show_practice(hero, selected_technique, technique_detail, technique_progress)
 	technique_detail.text = "Предел · %s\n%s" % [Cultivation.STAGES[realm], technique_detail.text]
-	var rows: PackedStringArray = []
-	for index in manual.abilities.size():
-		var state := "открыто" if hero.ability_unlocked(selected_technique, index) else "с освоения %d" % Cultivation.ABILITY_UNLOCK_LEVELS[index]
-		rows.append("%s · %s" % [manual.abilities[index].name, state])
-	rows.append("Пассивно · +%d%% к познанию" % hero.manual_levels[selected_technique])
+	technique_detail.text += "\n+%d%% к познанию" % hero.manual_levels[selected_technique]
+	var movement_bonus := ("%.1f" % hero.movement_bonus_percent(selected_technique)).replace(".", ",")
+	technique_detail.text += "\nПассивно · +%s%% к скорости передвижения" % movement_bonus
 	if selected_technique == 1:
-		rows.append("+%d к поглощению" % hero.ice_absorption_bonus())
+		technique_detail.text += "\n+%d к поглощению" % hero.ice_absorption_bonus()
+	var rows: PackedStringArray = []
+	for kind in manual.abilities.size():
+		var id := Cultivation.ability_id(selected_technique, kind)
+		var ability := Cultivation.ability_definition(id)
+		var state := "открыто" if hero.knows_ability(id) else "с освоения %d" % Cultivation.ABILITY_UNLOCK_LEVELS[kind]
+		rows.append("%s · %s · %s" % [Cultivation.ABILITY_TYPES[kind], ability.name, state])
 	technique_abilities.text = "\n".join(rows)
 	activate_technique.visible = hero.active_manual != selected_technique
 
@@ -407,16 +482,19 @@ func build_abilities(page: VBoxContainer) -> void:
 	var abilities := make_panel(grid, Style.PAPER)
 	label_in(abilities, ability_count, "", 12)
 	var hint := Label.new()
-	label_in(abilities, hint, "Перетащи умение на панель внизу.", 12)
+	label_in(abilities, hint, "Перетащи активное умение на панель внизу.", 12)
 	hint.add_theme_color_override("font_color", Style.MUTED)
-	locked_icon = Style.ability_icon(2, Style.MUTED.lightened(0.2))
+	locked_icon = Style.ability_icon(Style.LOCKED, Style.MUTED.lightened(0.2))
+	ability_buttons.resize(Cultivation.ABILITY_LAYOUT.size())
+	ability_icons.resize(Cultivation.ABILITY_LAYOUT.size())
 	for manual_index in Cultivation.MANUALS.size():
-		for ability_index in Cultivation.ABILITY_TYPES.size():
-			var index := ability_buttons.size()
+		for kind in Cultivation.MANUALS[manual_index].abilities.size():
+			var index := Cultivation.ability_id(manual_index, kind)
 			var button := make_choice("", abilities, select_ability.bind(index))
-			button.set_drag_forwarding(drag_ability.bind(index), Callable(), Callable())
-			ability_buttons.append(button)
-			ability_icons.append(Style.ability_icon(ability_index, Style.TINTS[manual_index]))
+			if Cultivation.is_active_ability(index):
+				button.set_drag_forwarding(drag_ability.bind(index), Callable(), Callable())
+			ability_buttons[index] = button
+			ability_icons[index] = Style.technique_ability_icon(index)
 	var detail := make_panel(grid, Style.INSET)
 	label_in(detail, ability_title, "", 21, true)
 	label_in(detail, ability_detail)
@@ -433,48 +511,63 @@ func build_abilities(page: VBoxContainer) -> void:
 	detail.add_child(ability_source)
 
 func refresh_abilities(hero: Cultivation) -> void:
-	var types := Cultivation.ABILITY_TYPES.size()
-	if hero.manual_levels[source_manual(selected_ability)] == 0:
-		selected_ability = hero.active_manual * types
+	if selected_ability < 0 or hero.manual_levels[source_manual(selected_ability)] == 0:
+		selected_ability = Cultivation.ability_id(hero.active_manual, Cultivation.AbilityType.ATTACK)
 	var opened := 0
 	var total := 0
 	for index in ability_buttons.size():
 		var manual_index := source_manual(index)
-		var kind := index % types
+		var kind := Cultivation.ability_kind(index)
 		var button := ability_buttons[index]
 		button.visible = hero.manual_levels[manual_index] > 0
 		if not button.visible:
 			continue
 		total += 1
-		var unlocked := hero.ability_unlocked(manual_index, kind)
+		var unlocked := hero.knows_ability(index)
+		var status := "Закрыто"
 		if unlocked:
 			opened += 1
-		var manual: Dictionary = Cultivation.MANUALS[manual_index]
-		var status := "Мастерство %d" % hero.ability_mastery(index) if unlocked else "Закрыто"
-		button.text = "%s\n%s · %s" % [manual.abilities[kind].name, Cultivation.ABILITY_TYPES[kind], status]
+			status = "Мастерство %d" % hero.ability_mastery(index) if Cultivation.is_active_ability(index) else "Пассивное"
+		var ability := Cultivation.ability_definition(index)
+		button.text = "%s\n%s · %s" % [ability.name, Cultivation.ABILITY_TYPES[kind], status]
 		button.icon = ability_icons[index] if unlocked else locked_icon
 		button.set_pressed_no_signal(index == selected_ability)
 		var tooltip := Style.ability_tooltip(hero, index)
 		if button.tooltip_text != tooltip:
 			button.tooltip_text = tooltip
 	ability_count.text = "ОТКРЫТО %d ИЗ %d" % [opened, total]
+	ability_source.visible = selected_ability >= 0
+	if selected_ability < 0:
+		ability_title.text = "Умений пока нет"
+		ability_detail.text = "Изучи мануал, чтобы открыть первый приём."
+		mastery_bar.hide()
+		ability_cast.hide()
+		ability_meditate.hide()
+		ability_status.hide()
+		return
 	var manual_index := source_manual(selected_ability)
-	var kind := selected_ability % types
+	var kind := Cultivation.ability_kind(selected_ability)
 	var manual: Dictionary = Cultivation.MANUALS[manual_index]
-	var ability: Dictionary = manual.abilities[kind]
+	var ability := Cultivation.ability_definition(selected_ability)
 	var level := hero.ability_mastery(selected_ability)
-	var unlocked := level > 0
-	var mastery := "Откроется при освоении %d · сейчас %d" % [Cultivation.ABILITY_UNLOCK_LEVELS[kind], hero.manual_levels[manual_index]]
-	for control in [mastery_bar, ability_cast, ability_meditate, ability_status]:
-		control.visible = unlocked
+	var unlocked := hero.knows_ability(selected_ability)
+	var can_practice := unlocked and Cultivation.is_active_ability(selected_ability)
+	var details := "Откроется при освоении %d · сейчас %d" % [Cultivation.ABILITY_UNLOCK_LEVELS[kind], hero.manual_levels[manual_index]]
+	mastery_bar.visible = can_practice
+	ability_cast.visible = can_practice
+	ability_meditate.visible = can_practice
+	ability_status.hide()
 	if unlocked:
-		mastery = "Мастерство · уровень %d" % level
+		details = Style.ability_parameters(hero, selected_ability)
+	if can_practice:
 		mastery_bar.max_value = hero.ability_mastery_target(selected_ability)
 		mastery_bar.value = hero.ability_progress(selected_ability) if level < Cultivation.MAX_ABILITY_MASTERY else mastery_bar.max_value
+		var mastery := "Мастерство · уровень %d" % level
 		if level < Cultivation.MAX_ABILITY_MASTERY:
 			mastery += " · %.1f / %.0f" % [mastery_bar.value, mastery_bar.max_value]
-		mastery += "\n" + Style.ability_parameters(hero, selected_ability)
+		details = mastery + "\n" + details
 		var reason := simulation.cast_requirement(selected_ability)
+		ability_cast.text = "Прицелиться" if HeroAbilities.requires_aim(selected_ability) else "Применить"
 		ability_cast.disabled = not reason.is_empty()
 		ability_cast.tooltip_text = reason
 		ability_status.text = reason
@@ -482,43 +575,61 @@ func refresh_abilities(hero: Cultivation) -> void:
 		var training := simulation.hero_meditating and simulation.meditation_ability == selected_ability
 		ability_meditate.text = "Остановить практику" if training else "Медитировать на умении"
 		ability_meditate.disabled = hero.hp <= 0.0 or (level >= Cultivation.MAX_ABILITY_MASTERY and not training)
+	elif unlocked:
+		var remaining := simulation.abilities.cooldown_remaining(selected_ability)
+		ability_status.text = "До повторного срабатывания %.1f с" % remaining
+		ability_status.visible = remaining > 0.0
 	ability_title.text = ability.name
 	ability_detail.text = "%s · %s\n%s\n\n%s" % [
-		Cultivation.ABILITY_TYPES[kind], manual.name, ability.description, mastery,
+		Cultivation.ABILITY_TYPES[kind], manual.name, ability.description, details,
 	]
 
 func apply_selected_ability() -> void:
+	if not Cultivation.is_active_ability(selected_ability) or not simulation.hero.knows_ability(selected_ability):
+		return
+	if HeroAbilities.requires_aim(selected_ability):
+		aim_requested.emit(selected_ability)
+		return
 	if simulation.begin_ability(selected_ability):
 		cast_started.emit()
 	refresh()
 
 func drag_ability(_position: Vector2, index: int) -> Variant:
-	if not simulation.hero.knows_ability(index):
+	if not simulation.hero.knows_ability(index) or not Cultivation.is_active_ability(index):
 		return null
 	return Style.drag_ability(ability_buttons[index], index, ability_icons[index])
 
 func meditate_on_selected_ability() -> void:
-	simulation.meditate_on_ability(selected_ability)
-	refresh()
+	if Cultivation.is_active_ability(selected_ability):
+		simulation.meditate_on_ability(selected_ability)
+		refresh()
 
 func select_ability(index: int) -> void:
 	selected_ability = index
 	refresh()
 
 func open_ability_source() -> void:
-	select_technique(source_manual(selected_ability))
+	if selected_ability >= 0:
+		select_technique(source_manual(selected_ability))
 
 func source_manual(index: int) -> int:
 	return Cultivation.ability_manual(index)
 
 func show_practice(hero: Cultivation, index: int, text: Label, bar: ProgressBar) -> void:
 	var level := hero.manual_levels[index]
-	if index == hero.active_manual and hero.level() == 10 and hero.realm() < Cultivation.PILLS.size() and level >= hero.rank:
+	if index == hero.active_manual and hero.breaking_through():
+		text.text = "Ци собирается для прорыва"
+		bar.max_value = 1.0
+		bar.value = hero.breakthrough_charge(simulation.elapsed)
+	elif index == hero.active_manual and hero.level() == 10 and hero.realm() < Cultivation.PILLS.size() and level >= hero.rank:
 		text.text = "Готовность к прорыву · %.0f / %.0f" % [hero.breakthrough, Cultivation.BREAKTHROUGH_TARGET]
 		if hero.can_break_through():
 			text.text += "\nПилюля в рюкзаке · шанс %.0f%%" % (hero.chance() * 100.0)
 		elif hero.ready_for_pill():
-			text.text += "\nЗа пилюлей можно обратиться к Ло Вэнь."
+			if hero.realm() == Market.CORE_PILL_INDEX:
+				text.text += "\nЗакажи Пилюлю ядра у алхимика Чёрного Журавля."
+			else:
+				text.text += "\nПилюлю продаёт алхимик Города Чёрного Журавля."
 		bar.max_value = Cultivation.BREAKTHROUGH_TARGET
 		bar.value = hero.breakthrough
 	elif level >= Cultivation.MANUALS[index].ceiling:

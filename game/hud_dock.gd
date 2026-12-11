@@ -7,6 +7,7 @@ var attributes := Button.new()
 var backpack := Button.new()
 var abilities := Button.new()
 var meditation := Button.new()
+var world_log := Button.new()
 
 func _ready() -> void:
 	name = "HudDock"
@@ -15,13 +16,13 @@ func _ready() -> void:
 	row.add_theme_constant_override("separation", 4)
 	add_child(row)
 	var icons := RasterArt.horizontal_frames(ICONS, 3)
-	var buttons := [attributes, backpack, abilities, meditation]
-	var captions := ["Характеристики · C", "Рюкзак · B", "Умения · K", "Медитация · M"]
-	var fallback := ["C", "B", "✧", "M"]
-	var icon_indices := [0, 1, -1, 2]
+	var buttons := [attributes, backpack, abilities, meditation, world_log]
+	var captions := ["Характеристики · C", "Рюкзак · B", "Умения · K", "Медитация · M", "Журнал мира · J"]
+	var fallback := ["C", "B", "✧", "M", "≡"]
+	var icon_indices := [0, 1, -1, 2, -1]
 	for index in buttons.size():
 		var button: Button = buttons[index]
-		button.name = ["Attributes", "Backpack", "Abilities", "Meditation"][index]
+		button.name = ["Attributes", "Backpack", "Abilities", "Meditation", "WorldLog"][index]
 		button.tooltip_text = captions[index]
 		button.focus_mode = Control.FOCUS_NONE
 		button.toggle_mode = true

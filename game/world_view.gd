@@ -4,6 +4,10 @@ const WorldData = preload("res://world_data.gd")
 const TerrainView = preload("res://terrain_view.gd")
 const WorldSimulation = preload("res://world_simulation.gd")
 const WindowLayout = preload("res://window_layout.gd")
+const GameSave = preload("res://game_save.gd")
+const TitleMenu = preload("res://title_menu.gd")
+const TimeControls = preload("res://time_controls.gd")
+const TimeSkipOverlay = preload("res://time_skip_overlay.gd")
 const BACKGROUND := Color("17242c")
 const OCEAN := Color("263c49")
 const GRID := Color("344d59")
@@ -11,6 +15,11 @@ const INK := Color("eef1e6")
 const MUTED := Color("adbdbe")
 const LAND_INK := Color("283a39")
 const FULLSCREEN_BUTTON_WIDTH := 48.0
+const AUTOSAVE_SECONDS := 300.0
+const SKIP_COMBAT_RADIUS := 50.0
+const SKIP_STEP := 0.125
+const SKIP_FRAME_BUDGET_USEC := 10_000
+const SKIP_MINUTES_PER_SECOND := 1440.0 / WorldSimulation.SECONDS_PER_DAY
 
 var source_path := ""
 var last_source := ""
@@ -27,20 +36,43 @@ var region_button := Button.new()
 var coast_button := Button.new()
 var fullscreen_button := Button.new()
 var windowed_mode := Window.MODE_WINDOWED
-var startup_pending := true
+var show_title_menu := true
+var session_started := false
+var campaign_paused := false
+var coast_preview := false
+var title_menu: TitleMenu
 var simulation := WorldSimulation.new()
 var window_layout := WindowLayout.new()
 var map_clock_elapsed := 0.0
+var persistence_enabled := true
+var save_directory := "user://saves"
+var autosave_elapsed := 0.0
+var saved_on_close := false
+var preserve_backup := false
+var latest_save_error: Error = OK
+var time_controls := TimeControls.new()
+var time_skip_overlay := TimeSkipOverlay.new()
+var time_skip_summary := AcceptDialog.new()
+var playback_speed := 1
+var playback_paused := false
+var skip_started_at := 0.0
+var skip_until := -1.0
+var skip_interrupted := false
 
 func _ready() -> void:
 	get_window().min_size = Vector2i(640, 580)
-	source_path = WorldData.default_path()
+	if source_path.is_empty():
+		source_path = WorldData.default_path()
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--world="):
 			source_path = WorldData.absolute_path(argument.trim_prefix("--world="))
+		elif argument == "--coast-preview":
+			persistence_enabled = false
+			show_title_menu = false
+			coast_preview = true
 	region_button.text = "Открыть участок"
 	region_button.pressed.connect(open_selected_region)
-	coast_button.text = "Открыть побережье"
+	coast_button.text = "Продолжить путешествие"
 	coast_button.pressed.connect(open_starting_shore)
 	add_child(region_button)
 	add_child(coast_button)
@@ -55,13 +87,37 @@ func _ready() -> void:
 	fullscreen_button.offset_top = -34.0
 	fullscreen_button.offset_bottom = -6.0
 	update_fullscreen_button()
+	add_child(time_controls)
+	time_controls.pause_requested.connect(toggle_playback_pause)
+	time_controls.speed_requested.connect(select_playback_speed)
+	time_controls.skip_requested.connect(start_day_skip)
+	add_child(time_skip_overlay)
+	time_skip_summary.title = "Пропуск суток прерван"
+	time_skip_summary.ok_button_text = "Понятно"
+	add_child(time_skip_summary)
+	simulation.combat_detected.connect(on_skip_combat)
+	if show_title_menu:
+		title_menu = TitleMenu.new()
+		title_menu.continue_requested.connect(continue_game)
+		title_menu.new_game_requested.connect(start_campaign.bind(false))
+		add_child(title_menu)
+		update_title_menu()
 	resized.connect(update_buttons)
 	read_world()
 	update_buttons()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
+	if time_skip_overlay.visible:
+		get_viewport().set_input_as_handled()
+		return
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var key: Key = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	if key == KEY_F11:
 		toggle_fullscreen()
+		get_viewport().set_input_as_handled()
+	elif key == KEY_SPACE and time_controls.visible and not time_skip_summary.visible:
+		toggle_playback_pause()
 		get_viewport().set_input_as_handled()
 
 func toggle_fullscreen() -> void:
@@ -83,23 +139,153 @@ func update_fullscreen_button() -> void:
 	fullscreen_button.tooltip_text = "Вернуться в окно (F11)" if active else "На весь экран (F11)"
 
 func _process(delta: float) -> void:
+	if time_skip_overlay.visible:
+		time_skip_overlay.advance_fade(delta)
+		if skip_until >= 0.0 and time_skip_overlay.darkness == 1.0:
+			advance_day_skip()
+		if not time_skip_overlay.visible:
+			sync_playback()
+			if skip_interrupted:
+				time_skip_summary.popup_centered()
+		return
+	if campaign_paused:
+		return
 	elapsed += delta
 	if elapsed >= 1.0:
 		elapsed = 0.0
 		read_world()
+	if loaded and session_started and persistence_enabled and not playback_paused:
+		autosave_elapsed += delta
+		if autosave_elapsed >= AUTOSAVE_SECONDS:
+			save_game()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		saved_on_close = save_game()
+
+func _exit_tree() -> void:
+	if not saved_on_close:
+		save_game()
+
+func save_game() -> bool:
+	if not persistence_enabled or not loaded or not session_started or seed_text.is_empty():
+		return true
+	autosave_elapsed = 0.0
+	var path := GameSave.path_for(save_directory, source_path, seed_text)
+	var error := GameSave.write(path, simulation.save_state(), not preserve_backup)
+	if error != OK and error != latest_save_error:
+		push_warning("Не удалось сохранить игру: " + error_string(error))
+	if error == OK:
+		preserve_backup = false
+	latest_save_error = error
+	return error == OK
+
+func restore_game() -> bool:
+	preserve_backup = false
+	if not persistence_enabled:
+		return false
+	var primary := GameSave.path_for(save_directory, source_path, simulation.seed)
+	var snapshot := GameSave.read(primary)
+	if not snapshot.is_empty() and simulation.restore_state(snapshot):
+		return true
+	preserve_backup = FileAccess.file_exists(primary)
+	var backup := GameSave.read(primary + ".bak")
+	return not backup.is_empty() and simulation.restore_state(backup)
 
 func _physics_process(delta: float) -> void:
-	if not loaded:
+	if not loaded or not session_started or campaign_paused or playback_paused or time_skip_overlay.visible:
 		return
 	var speaker = terrain_view.conversation.resident if terrain_view != null else null
+	var hero_before := simulation.hero_point
 	if simulation.abilities.casting >= 0 and terrain_view != null and terrain_view.hero_movement() != Vector2.ZERO:
 		simulation.cancel_cast("Применение прервано движением.")
-	simulation.advance(delta, speaker)
+	simulation.advance(delta * playback_speed, speaker)
+	time_controls.skip_button.disabled = simulation.hero.hp <= 0.0
+	if terrain_view != null and terrain_view.hero.visible and simulation.hero_point != hero_before:
+		terrain_view.apply_teleport(simulation.hero_point)
 	if terrain_view == null:
 		map_clock_elapsed += delta
 		if map_clock_elapsed >= 0.1:
 			map_clock_elapsed = 0.0
 			queue_redraw()
+
+func toggle_playback_pause() -> void:
+	if session_started and not campaign_paused and not time_skip_overlay.visible:
+		playback_paused = not playback_paused
+		sync_playback()
+
+func select_playback_speed(speed: int) -> void:
+	if not session_started or campaign_paused or time_skip_overlay.visible:
+		return
+	playback_speed = speed
+	playback_paused = false
+	sync_playback()
+
+func sync_playback() -> void:
+	if is_instance_valid(terrain_view):
+		var frozen := campaign_paused or playback_paused or time_skip_overlay.visible
+		terrain_view.process_mode = Node.PROCESS_MODE_DISABLED if frozen else Node.PROCESS_MODE_INHERIT
+		terrain_view.playback_speed = playback_speed
+	update_time_controls()
+
+func update_time_controls() -> void:
+	time_controls.visible = loaded and session_started and not campaign_paused and not time_skip_overlay.visible
+	time_controls.refresh(playback_paused, playback_speed, simulation.hero.hp > 0.0)
+	time_controls.reset_size()
+	var centered := (size.x - time_controls.size.x) * 0.5
+	var left := minf(maxf(centered, 270.0), size.x - time_controls.size.x - 30.0) if is_instance_valid(terrain_view) else centered
+	time_controls.position = Vector2(left, 103.0)
+
+func start_day_skip(days := 1) -> void:
+	if days <= 0 or not loaded or not session_started or campaign_paused or time_skip_overlay.visible or simulation.hero.hp <= 0.0:
+		return
+	skip_started_at = simulation.elapsed
+	skip_until = skip_started_at + days * WorldSimulation.SECONDS_PER_DAY
+	skip_interrupted = false
+	for cue in simulation.combat_visuals:
+		if cue.kind in WorldSimulation.COMBAT_CUES and simulation.elapsed - float(cue.at) <= WorldSimulation.COMBAT_VISUAL_LIFETIME:
+			on_skip_combat(cue.from, cue.to)
+	if is_instance_valid(terrain_view):
+		terrain_view.conversation.dismiss()
+	move_child(time_skip_overlay, -1)
+	time_skip_overlay.cover((skip_until - skip_started_at) * SKIP_MINUTES_PER_SECOND)
+	sync_playback()
+
+func on_skip_combat(from: Vector2, to: Vector2) -> void:
+	if skip_until < 0.0 or skip_interrupted:
+		return
+	var point := simulation.hero_point
+	var nearest := to if to.is_finite() else from
+	if from.is_finite() and to.is_finite():
+		nearest = Geometry2D.get_closest_point_to_segment(point, from, to)
+	skip_interrupted = point.distance_squared_to(nearest) <= SKIP_COMBAT_RADIUS * SKIP_COMBAT_RADIUS
+
+func advance_day_skip() -> void:
+	var deadline := Time.get_ticks_usec() + SKIP_FRAME_BUDGET_USEC
+	while not skip_interrupted and simulation.elapsed < skip_until:
+		simulation.advance(minf(SKIP_STEP, skip_until - simulation.elapsed))
+		if Time.get_ticks_usec() >= deadline:
+			break
+	var simulated_minutes := (simulation.elapsed - skip_started_at) * SKIP_MINUTES_PER_SECOND
+	time_skip_overlay.update_progress(simulated_minutes)
+	if not skip_interrupted and simulation.elapsed < skip_until:
+		return
+	skip_until = -1.0
+	if skip_interrupted:
+		playback_paused = true
+		var minutes := floori(simulated_minutes + 0.000001)
+		@warning_ignore("integer_division")
+		time_skip_summary.dialog_text = "Прошло %d ч %02d мин.\nПоблизости идёт нападение." % [minutes / 60, minutes % 60]
+	if is_instance_valid(terrain_view):
+		terrain_view.sync_residents()
+		if terrain_view.hero.visible:
+			terrain_view.apply_teleport(simulation.hero_point)
+		else:
+			terrain_view.rebuild()
+		terrain_view.refresh_character()
+		terrain_view.ability_effects.queue_redraw()
+	queue_redraw()
+	time_skip_overlay.reveal()
 
 func read_world() -> void:
 	var file := FileAccess.open(source_path, FileAccess.READ)
@@ -107,6 +293,7 @@ func read_world() -> void:
 	if source == last_source and not source.is_empty():
 		if not status.is_empty():
 			status = ""
+			update_title_menu()
 			queue_redraw()
 		return
 	var document := WorldData.parse(source) if not source.is_empty() else {}
@@ -114,7 +301,14 @@ func read_world() -> void:
 		var message := "Ожидается файл карты" if file == null else "Файл карты не удалось прочитать"
 		if status != message:
 			status = message
+			update_title_menu()
 			queue_redraw()
+		return
+	var changed_seed: bool = not loaded or seed_text != document.seed
+	if loaded and session_started and changed_seed and not save_game():
+		status = "Не удалось сохранить текущий мир. Смена карты отложена."
+		simulation.hero_notice = status
+		queue_redraw()
 		return
 	var updated: Array[Dictionary] = []
 	for region in document.regions:
@@ -126,21 +320,80 @@ func read_world() -> void:
 	coast = WorldData.decode_points(document.coast)
 	regions = updated
 	world_document = document
-	simulation.load_map(document)
 	last_source = source
 	seed_text = document.seed
 	loaded = true
 	status = ""
 	selected = -1
-	if is_instance_valid(terrain_view):
-		terrain_view.replace_world(world_document)
+	if session_started:
+		simulation.load_map(document)
+		if changed_seed:
+			if restore_game() and title_menu != null:
+				pause_loaded_game()
+			autosave_elapsed = 0.0
+		if is_instance_valid(terrain_view):
+			terrain_view.replace_world(world_document, simulation.hero_point if changed_seed else Vector2.INF)
+	elif show_title_menu:
+		if changed_seed:
+			title_menu.new_game_dialog.hide()
+		title_menu.set_map(coast, regions)
+		update_title_menu()
+	else:
+		start_campaign(false)
 	update_buttons()
-	if startup_pending:
-		startup_pending = false
-		if OS.get_cmdline_user_args().has("--coast-preview"):
-			open_terrain.call_deferred(Vector2i(-1, -1), "Побережье материка")
-		else:
-			open_starting_shore.call_deferred()
+
+func update_title_menu() -> void:
+	if title_menu == null or session_started:
+		return
+	var day := 0
+	var save_present := false
+	if loaded and persistence_enabled:
+		var path := GameSave.path_for(save_directory, source_path, seed_text)
+		save_present = FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak")
+		for candidate in [path, path + ".bak"]:
+			var snapshot := GameSave.read(candidate)
+			var fields: Variant = snapshot.get("fields")
+			var day_length := WorldSimulation.save_seconds_per_day(snapshot)
+			if day_length > 0.0 and snapshot.get("seed") == seed_text and fields is Dictionary and WorldData.number(fields.get("elapsed")) and fields.elapsed >= 0.0:
+				day = int(float(fields.elapsed) / day_length) + 1
+				break
+	var message := status
+	if message.is_empty() and day == 0 and save_present:
+		message = "Сохранение не удалось прочитать"
+	title_menu.configure(loaded and status.is_empty(), day, save_present, message)
+
+func continue_game() -> void:
+	if campaign_paused:
+		campaign_paused = false
+		title_menu.hide()
+		sync_playback()
+		update_buttons()
+	else:
+		start_campaign(true)
+
+func start_campaign(from_save: bool) -> void:
+	if not loaded or session_started:
+		return
+	simulation.load_map(world_document)
+	if from_save and not restore_game():
+		title_menu.configure(true, 0, true, "Сохранение не удалось загрузить")
+		return
+	session_started = true
+	if from_save:
+		pause_loaded_game()
+	elif title_menu != null:
+		title_menu.hide()
+	update_buttons()
+	if coast_preview:
+		open_terrain.call_deferred(Vector2i(-1, -1), "Побережье материка")
+	else:
+		open_starting_shore.call_deferred()
+
+func pause_loaded_game() -> void:
+	campaign_paused = true
+	title_menu.show_loaded_pause()
+	move_child(title_menu, -1)
+	sync_playback()
 
 func map_rect() -> Rect2:
 	var available := size.x - 258.0
@@ -148,7 +401,7 @@ func map_rect() -> Rect2:
 	return Rect2(Vector2(22 + (available - 44.0 - side) * 0.5, 96), Vector2(side, side))
 
 func _gui_input(event: InputEvent) -> void:
-	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
+	if not session_started or campaign_paused or not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
 		return
 	var frame := map_rect()
 	if not frame.has_point(event.position):
@@ -171,8 +424,11 @@ func update_buttons() -> void:
 	var left := frame.end.x + 24
 	region_button.position = Vector2(left, frame.position.y + 390)
 	coast_button.position = Vector2(left, frame.position.y + 427)
-	region_button.visible = loaded and selected >= 0 and not is_instance_valid(terrain_view)
-	coast_button.visible = loaded and not is_instance_valid(terrain_view)
+	var map_open := session_started and not campaign_paused and not is_instance_valid(terrain_view)
+	region_button.visible = map_open and selected >= 0
+	coast_button.visible = map_open
+	fullscreen_button.visible = session_started
+	update_time_controls()
 	queue_redraw()
 
 func open_selected_region() -> void:
@@ -183,14 +439,20 @@ func open_starting_shore() -> void:
 	open_terrain(simulation.hero_point, "Побережье материка", true)
 
 func open_terrain(point: Vector2, caption: String, preview_hero := false) -> void:
-	if not loaded or is_instance_valid(terrain_view):
+	if not session_started or is_instance_valid(terrain_view):
 		return
 	terrain_view = TerrainView.new()
 	terrain_view.simulation = simulation
 	terrain_view.window_layout = window_layout
 	terrain_view.footer_reserved_width = FULLSCREEN_BUTTON_WIDTH + 12.0
+	if campaign_paused or playback_paused or time_skip_overlay.visible:
+		terrain_view.process_mode = Node.PROCESS_MODE_DISABLED
+	terrain_view.playback_speed = playback_speed
 	add_child(terrain_view)
 	move_child(fullscreen_button, -1)
+	move_child(time_controls, -1)
+	if campaign_paused and title_menu != null:
+		move_child(title_menu, -1)
 	terrain_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	terrain_view.closed.connect(close_terrain)
 	terrain_view.show_location(world_document, Vector2(point), caption, preview_hero)
