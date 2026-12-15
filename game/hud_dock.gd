@@ -17,7 +17,7 @@ func _ready() -> void:
 	add_child(row)
 	var icons := RasterArt.horizontal_frames(ICONS, 3)
 	var buttons := [attributes, backpack, abilities, meditation, world_log]
-	var captions := ["Характеристики · C", "Рюкзак · B", "Умения · K", "Медитация · M", "Журнал мира · J"]
+	var captions := ["Характеристики · C", "Рюкзак · B", "Умения · K", "Медитация · M", "Журнал мира и знакомые · J"]
 	var fallback := ["C", "B", "✧", "M", "≡"]
 	var icon_indices := [0, 1, -1, 2, -1]
 	for index in buttons.size():

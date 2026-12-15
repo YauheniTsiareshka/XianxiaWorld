@@ -1,0 +1,193 @@
+extends Control
+
+const Sim = preload("res://world_simulation.gd")
+const Terrain = preload("res://terrain_generator.gd")
+const Town = preload("res://region17_town.gd")
+const Mountains = preload("res://mountain_sites.gd")
+const Landscape = preload("res://crane_landscape.gd")
+const Resident = preload("res://town_resident.gd")
+const Factions = preload("res://regional_factions.gd")
+const Memory = preload("res://hero_memory.gd")
+const CELL := int(Sim.FOG_CELL_SIZE)
+const INK := Color("102126")
+const EDGE := Color("b69a67")
+const WATER := Color("357085")
+const COLORS := [Color("ffdc91"), Color("6cf3a4"), Color("ff625c")]
+const LABELS := ["Нейтралы", "Друзья", "Враги"]
+enum Side { NEUTRAL, FRIEND, ENEMY }
+var world: Sim
+var tiles := {}
+var focus := Vector2.ZERO
+var heading := Vector2.DOWN
+var chart := Rect2()
+var bounds := Rect2()
+var pixels := 1.0
+var cave := -1
+var dots := [PackedVector2Array(), PackedVector2Array(), PackedVector2Array()]
+
+func _ready() -> void:
+	clip_contents = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	tooltip_text = "Карта области · Tab"
+
+func fit(area: Rect2, actions: Rect2) -> void:
+	var width := minf(224, floorf(minf(area.size.x * 0.30, area.size.y * 0.36)))
+	var bottom := area.end.y - 10
+	if area.position.x + width + 24 > actions.position.x:
+		bottom = actions.position.y - 8
+	size = Vector2(width, floorf(width * 0.82) + (24 if width >= 176 else 0))
+	position = Vector2(area.position.x + 10, bottom - size.y)
+	chart = Rect2(0, 0, width, floorf(width * 0.82))
+
+func relation(person: Resident) -> int:
+	if world.hostile_to_hero(person):
+		return Side.ENEMY
+	var member := world.society.factions.hero
+	if member != Factions.NONE and member == Factions.of(person):
+		return Side.FRIEND
+	var oath = world.society.hero_oath
+	if member == Factions.NONE and oath.serving() and person.paid_guard and person.home_city == oath.city:
+		return Side.FRIEND
+	var memory := person.memory
+	if memory.ferry in [Memory.Ferry.HELPED, Memory.Ferry.LESSON] or (memory.visits >= 3 and memory.duel == Memory.Duel.NONE and memory.ferry != Memory.Ferry.OFFENDED):
+		return Side.FRIEND
+	return Side.NEUTRAL
+
+func known(point: Vector2) -> bool:
+	return world.fog_cells.has(Vector2i((point / CELL).floor()))
+
+func sync(sim: Sim, point: Vector2, facing: int, room: int, visible_world := Rect2()) -> void:
+	if world == null or world.terrain != sim.terrain:
+		tiles.clear()
+	world = sim
+	focus = point
+	heading = [Vector2.DOWN, Vector2.RIGHT, Vector2.UP, Vector2.LEFT][facing]
+	cave = Mountains.cave_at(point)
+	pixels = chart.size.x / (72.0 if cave < 0 else 28.0)
+	var span := chart.size / pixels
+	bounds = Rect2(focus - span * 0.5, span)
+	for i in dots.size():
+		dots[i].clear()
+	for person in world.residents:
+		if not person.alive or not bounds.has_point(person.point) or (person.room >= 0 and person.room != room):
+			continue
+		if Mountains.cave_at(person.point) == cave and (cave >= 0 or visible_world.has_point(person.point) or known(person.point)):
+			dots[relation(person)].append(person.point)
+	if cave < 0:
+		for marker in world.wildlife.markers(bounds):
+			if marker.type == "den" or marker.hp <= 0 or not (visible_world.has_point(marker.point) or known(marker.point)):
+				continue
+			var beast := world.wildlife.visible_beast(marker.id)
+			var danger: bool = marker.raiding or marker.berserk or (beast.target is StringName and beast.target == &"hero")
+			dots[Side.ENEMY if danger else Side.NEUTRAL].append(marker.point)
+	queue_redraw()
+
+func to_map(point: Vector2) -> Vector2:
+	return chart.get_center() + (point - focus) * pixels
+
+func cell_texture(cell: Vector2i) -> Texture2D:
+	if tiles.has(cell):
+		return tiles[cell]
+	var image := Image.create_empty(CELL, CELL, false, Image.FORMAT_RGB8)
+	var ground := world.terrain.generate_area(cell * CELL, Vector2i.ONE * CELL)
+	for y in CELL:
+		for x in CELL:
+			var code := ground[y * CELL + x]
+			var color := Color("647857")
+			match floori(float(code) / Terrain.VARIANTS):
+				Terrain.Ground.DEEP_WATER: color = Color("21465f")
+				Terrain.Ground.SHALLOW_WATER: color = WATER
+				Terrain.Ground.BEACH, Terrain.Ground.WET_SAND: color = Color("a79669")
+				Terrain.Ground.FOREST, Terrain.Ground.BAMBOO, Terrain.Ground.TROPICS: color = Color("345e49")
+			image.set_pixel(x, y, color.lightened(float(code % Terrain.VARIANTS) * 0.005))
+	if tiles.size() >= 25:
+		tiles.erase(tiles.keys().front())
+	tiles[cell] = ImageTexture.create_from_image(image)
+	return tiles[cell]
+
+func draw_surface() -> void:
+	var town := world.town
+	var first := Vector2i((bounds.position / CELL).floor())
+	var last := Vector2i((bounds.end / CELL).floor())
+	var fog: Array[Rect2] = []
+	for y in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			var cell := Vector2i(x, y)
+			var pos := to_map(Vector2(cell * CELL)).round()
+			var rect := Rect2(pos, to_map(Vector2((cell + Vector2i.ONE) * CELL)).round() - pos)
+			if world.fog_cells.has(cell):
+				draw_texture_rect(cell_texture(cell), rect, false)
+			else:
+				fog.append(rect)
+	for ridge in town.ridges:
+		if bounds.intersects(ridge.bounds):
+			draw_colored_polygon(project(ridge.outline), Color("555965"))
+			draw_polyline(project(ridge.crest), Color("acaeaf"), 1.5, true)
+	for city in town.city_areas:
+		if bounds.intersects(city):
+			draw_rect(Rect2(to_map(city.position), city.size * pixels), Color("777563"))
+	for street in town.streets:
+		draw_polyline(project(street), Color("c2ab7b"), maxf(2, pixels * 1.6), true)
+	for wall in town.walls:
+		draw_line(to_map(wall[0]), to_map(wall[1]), Color("2c3940"), maxf(2, pixels), true)
+	for house in town.buildings:
+		var footprint: Rect2 = house.footprint
+		if bounds.intersects(footprint):
+			var roof := Rect2(to_map(footprint.position), footprint.size * pixels)
+			draw_rect(roof, Color("75483c"))
+			draw_rect(roof, Color("edcf98"), false, 1)
+	for site in Landscape.SITES:
+		if bounds.has_point(site.point) and known(site.point):
+			draw_rect(Rect2(to_map(site.point) - Vector2.ONE * 2, Vector2.ONE * 4), EDGE)
+	if bounds.has_point(Town.VILLAGE) and known(Town.VILLAGE):
+		draw_circle(to_map(Town.VILLAGE), 4, Color("85e09f"))
+		draw_arc(to_map(Town.VILLAGE), 4, 0, TAU, 20, EDGE, 1.25, true)
+	for court: Vector2 in [Town.SECT_COURT, Town.CRIMSON_COURT]:
+		if bounds.has_point(court) and known(court):
+			draw_circle(to_map(court), 5 * pixels, Color("853948") if court == Town.CRIMSON_COURT else Color("396b76"))
+			draw_arc(to_map(court), 5 * pixels, 0, TAU, 28, EDGE, 1.25, true)
+	for rect in fog:
+		draw_rect(rect, INK)
+
+func project(points: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in points:
+		result.append(to_map(point))
+	return result
+
+func _draw() -> void:
+	if world == null or world.town == null or not chart.has_area():
+		return
+	draw_rect(chart, INK)
+	if cave < 0:
+		draw_surface()
+	else:
+		var center: Vector2 = Mountains.CENTERS[cave]
+		draw_set_transform(to_map(center), 0, Vector2(9.4, 6.1) * pixels)
+		draw_circle(Vector2.ZERO, 1, Color("526270"))
+		draw_set_transform(Vector2.ZERO)
+		draw_circle(to_map(center + Mountains.STAIRS), 4, EDGE)
+	for i in dots.size():
+		for point: Vector2 in dots[i]:
+			var p := to_map(point)
+			draw_circle(p, 3.6, INK, true, -1, true)
+			draw_circle(p, 2.5, COLORS[i], true, -1, true)
+	var pos := chart.get_center()
+	var across := heading.orthogonal() * 5
+	draw_circle(pos, 7, INK, true, -1, true)
+	draw_colored_polygon(PackedVector2Array([pos + heading * 7, pos - heading * 5 + across,
+		pos - heading * 3, pos - heading * 5 - across]), Color("96f7ff"))
+	var font := ThemeDB.fallback_font
+	draw_circle(Vector2(15, 15), 10, INK, true, -1, true)
+	draw_string(font, Vector2(10.5, 19), "С", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, EDGE)
+	if size.y > chart.size.y:
+		draw_rect(Rect2(0, chart.size.y, size.x, 24), INK)
+		var x := 10.0
+		var text_size := 12 if size.x >= 201 else 10
+		for i in [Side.FRIEND, Side.NEUTRAL, Side.ENEMY]:
+			draw_circle(Vector2(x, size.y - 12), 3, COLORS[i], true, -1, true)
+			draw_string(font, Vector2(x + 6, size.y - 8), LABELS[i], HORIZONTAL_ALIGNMENT_LEFT, -1, text_size, Color("eee9d9"))
+			x += font.get_string_size(LABELS[i], HORIZONTAL_ALIGNMENT_LEFT, -1, text_size).x + 19
+	draw_rect(Rect2(Vector2.ONE, size - Vector2.ONE * 2), INK, false, 3)
+	draw_rect(Rect2(Vector2.ONE, size - Vector2.ONE * 2), EDGE, false, 1)

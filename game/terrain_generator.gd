@@ -49,6 +49,20 @@ func _init(world: Dictionary) -> void:
 func generate_chunk(coordinate: Vector2i) -> PackedByteArray:
 	return generate_area(coordinate * CHUNK_SIZE, Vector2i(CHUNK_SIZE, CHUNK_SIZE))
 
+func warped_point(point: Vector2, land_noise: float) -> Vector2:
+	return point + Vector2(land_noise, terrain_noise.get_noise_2d(point.y + 71.0, point.x)) * SHORE_WARP
+
+# Sand, shoals and colour variants do not change which side of the waterline a tile is on.
+func is_land_tile(tile: Vector2i) -> bool:
+	var point := Vector2(tile) + Vector2(0.5, 0.5)
+	var warped := warped_point(point, terrain_noise.get_noise_2dv(point))
+	if ground_at(warped, regions) < Ground.BEACH:
+		return false
+	if streams == null or not streams.bounds.has_point(point):
+		return true
+	var nearby := streams.segments_near(Rect2(Vector2(tile), Vector2.ONE))
+	return nearby.is_empty() or streams.edge_distance(point, nearby) >= 0.0
+
 func generate_area(origin: Vector2i, dimensions: Vector2i) -> PackedByteArray:
 	var area := Rect2(Vector2(origin), Vector2(dimensions))
 	var bounds := area.grow(SHORE_WARP + SHOAL)
@@ -70,7 +84,7 @@ func generate_area(origin: Vector2i, dimensions: Vector2i) -> PackedByteArray:
 			var tile := origin + Vector2i(x, y)
 			var point := Vector2(tile) + Vector2(0.5, 0.5)
 			var land_noise := terrain_noise.get_noise_2dv(point)
-			var warped := point + Vector2(land_noise, terrain_noise.get_noise_2d(point.y + 71.0, point.x)) * SHORE_WARP
+			var warped := warped_point(point, land_noise)
 			var ground := ground_at(warped, nearby_regions)
 			var beach := SHOAL if ground == Ground.DEEP_WATER else BEACH_WIDTH
 			var distance := beach * beach

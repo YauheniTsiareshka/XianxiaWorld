@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Cultivation = preload("res://cultivation_state.gd")
+const HeroAbilities = preload("res://hero_abilities.gd")
 const BeastLoot = preload("res://beast_loot.gd")
 const RasterArt = preload("res://raster_art.gd")
 
@@ -11,7 +12,8 @@ const INK := Color("372b20")
 const MUTED := Color("6b5540")
 const RULE := Color("b69a70")
 const JADE := Color("466650")
-const TINTS := [Color("638a70"), Color("618797"), Color("408c87")]
+const TINTS := [Color("638a70"), Color("618797"), Color("408c87"), Color("d7713b"), Color("758dad"), Color("568445"), Color("408062"), Color("ad663d"), Color("7151ae"), Color("c32b4c")]
+const BRANCH_ICONS := "res://art/core-manuals.png"
 const WATER_ICONS := "res://art/quiet-water-icons.png"
 const QUIET_WATER := 2
 const LOCKED := -1
@@ -115,7 +117,29 @@ static func beast_material_icon(item: int) -> ImageTexture:
 				art.fill_rect(Rect2i(x * 2, y * 2, 2, 2), palette[int(pixel)])
 	return ImageTexture.create_from_image(art)
 
+static func branch_icon(manual: int, column: int) -> Texture2D:
+	var frames := RasterArt.grid_frames(BRANCH_ICONS, 5, 3)
+	var index := Cultivation.BRANCHES.find(manual) * 5 + column
+	return frames[index] if index < frames.size() else null
+
+static func cauldron_icon(tint: Color) -> Texture2D:
+	var image := Image.create_empty(22, 24, false, Image.FORMAT_RGBA8)
+	var rim := tint.darkened(0.52)
+	image.fill_rect(Rect2i(4, 10, 14, 9), rim)
+	image.fill_rect(Rect2i(2, 8, 18, 3), rim)
+	image.fill_rect(Rect2i(5, 11, 12, 6), tint)
+	for x in [5, 14]:
+		image.fill_rect(Rect2i(x, 18, 3, 3), rim)
+	for x in [7, 11, 15]:
+		image.fill_rect(Rect2i(x - 1, 3 if x == 11 else 5, 2, 3), Color("ca7737"))
+	image.fill_rect(Rect2i(9, 12, 4, 4), Color("ffdb82"))
+	return ImageTexture.create_from_image(image)
+
 static func manual_icon(manual: int) -> Texture2D:
+	if manual in Cultivation.ALCHEMY_BOOKS:
+		return cauldron_icon(TINTS[manual])
+	if manual in Cultivation.BRANCHES:
+		return branch_icon(manual, 0)
 	if manual == QUIET_WATER:
 		var emblem := atlas_icon(0)
 		if emblem != null:
@@ -125,6 +149,8 @@ static func manual_icon(manual: int) -> Texture2D:
 static func technique_ability_icon(id: int) -> Texture2D:
 	var manual := Cultivation.ability_manual(id)
 	var kind := Cultivation.ability_kind(id)
+	if manual in Cultivation.BRANCHES:
+		return branch_icon(manual, kind + 1)
 	if manual == QUIET_WATER:
 		var water := atlas_icon(kind + 1)
 		if water != null:
@@ -143,6 +169,12 @@ static func ability_icon(kind: int, tint: Color) -> ImageTexture:
 	var image := Image.create_empty(22, 24, false, Image.FORMAT_RGBA8)
 	var outline := tint.darkened(0.45)
 	match kind:
+		Cultivation.AbilityType.AREA:
+			for center: Vector2i in [Vector2i(11, 6), Vector2i(5, 15), Vector2i(16, 16)]:
+				image.fill_rect(Rect2i(center - Vector2i(1, 4), Vector2i(3, 9)), outline)
+				image.fill_rect(Rect2i(center - Vector2i(3, 1), Vector2i(7, 3)), outline)
+				image.fill_rect(Rect2i(center - Vector2i(0, 3), Vector2i(1, 7)), Color("ecd9ff"))
+				image.set_pixelv(center, Color("fff1a4"))
 		Cultivation.AbilityType.ATTACK:
 			for line in 11:
 				image.fill_rect(Rect2i(16 - line, 4 + line, 3, 3), outline)
@@ -185,16 +217,24 @@ static func drag_ability(source: Control, id: int, icon: Texture2D) -> Dictionar
 	source.set_drag_preview(preview)
 	return {"ability_id": id}
 
-static func ability_parameters(hero: Cultivation, id: int) -> String:
+static func ability_parameters(hero: Cultivation, id: int, combat: HeroAbilities = null) -> String:
 	var kind := Cultivation.ability_kind(id)
 	var rows := PackedStringArray()
 	if Cultivation.is_active_ability(id):
-		rows.append("Ци %.1f · подготовка %.2f с" % [hero.ability_cost(id), hero.ability_prepare_time(id)])
+		var cost := hero.ability_cost(id) if combat == null else combat.cast_cost(hero, id)
+		rows.append("Ци %.1f · подготовка %.2f с" % [cost, hero.ability_prepare_time(id)])
 	match kind:
+		Cultivation.AbilityType.AREA:
+			rows.append("Радиус %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)])
 		Cultivation.AbilityType.ATTACK:
 			rows.append("Дальность %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)])
+			if combat != null and combat.empowered(id):
+				rows.append("Под покровом · −%d%% ци" % Cultivation.WAVE_DISCOUNT if id == HeroAbilities.QI_WAVE else "Ответный удар · +%d урона" % Cultivation.COUNTER_DAMAGE)
 		Cultivation.AbilityType.DEFENCE:
-			rows.append("+%.0f к поглощению · %.1f с" % [hero.ability_power(id), hero.ability_duration(id)])
+			if id == Cultivation.ICE_GUARD:
+				rows.append("Один удар · −%.0f урона · %.2f с" % [hero.ability_power(id), hero.ability_duration(id)])
+			else:
+				rows.append("+%.0f к поглощению · %.1f с" % [hero.ability_power(id), hero.ability_duration(id)])
 		Cultivation.AbilityType.MOVEMENT:
 			rows.append("Дальность %.1f м" % hero.ability_range(id))
 			rows.append("Телепорт от курсора." if Cultivation.aims_away_from_cursor(id) else "Телепорт к курсору.")
@@ -205,7 +245,7 @@ static func ability_parameters(hero: Cultivation, id: int) -> String:
 		rows.append("Перезарядка %.1f с" % cooldown)
 	return "\n".join(rows)
 
-static func ability_tooltip(hero: Cultivation, id: int) -> String:
+static func ability_tooltip(hero: Cultivation, id: int, combat: HeroAbilities = null) -> String:
 	var manual: Dictionary = Cultivation.MANUALS[Cultivation.ability_manual(id)]
 	var kind := Cultivation.ability_kind(id)
 	var ability: Dictionary = Cultivation.ability_definition(id)
@@ -216,7 +256,7 @@ static func ability_tooltip(hero: Cultivation, id: int) -> String:
 		return tooltip + "\nОткроется при освоении %d" % Cultivation.ABILITY_UNLOCK_LEVELS[kind]
 	if Cultivation.is_active_ability(id):
 		tooltip += "\n\nМастерство · уровень %d" % hero.ability_mastery(id)
-	var parameters := ability_parameters(hero, id)
+	var parameters := ability_parameters(hero, id, combat)
 	if not parameters.is_empty():
 		tooltip += "\n" + parameters
 	return tooltip

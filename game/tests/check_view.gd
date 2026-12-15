@@ -8,6 +8,7 @@ const Terrain = preload("res://terrain_generator.gd")
 const BeastLoot = preload("res://beast_loot.gd")
 const Market = preload("res://region_market.gd")
 const Aura = preload("res://meditation_aura.gd")
+const Cultivation = preload("res://cultivation_state.gd")
 
 func _initialize() -> void:
 	run.call_deferred()
@@ -95,14 +96,14 @@ func run() -> void:
 			buildings += 1
 		if child.is_in_group("travel_gates") and child is Sprite2D and child.texture != null:
 			travel_gates += 1
-	if buildings != 14 or trees < 1900:
-		fail("The scene must provide both towns, two pagodas and the expanded forest.")
+	if buildings != 24 or trees < 1900:
+		fail("The scene must provide three towns, two pagodas, five village buildings and the expanded forest.")
 		return
 	if startup.town.trees.any(func(tree): return startup.terrain.river_at(tree.foot, 1.35)):
 		fail("The expanded forest must leave both channels and their banks clear.")
 		return
-	if travel_gates != 2 or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
-		fail("Both portals, human remains and animal dens must load their new sprites.")
+	if travel_gates != 3 or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
+		fail("All three portals, human remains and animal dens must load their new sprites.")
 		return
 	var herb_icons := {}
 	for item: Dictionary in startup.character_panel.scroll.bag_items:
@@ -127,8 +128,8 @@ func run() -> void:
 	var animals = startup.simulation.wildlife
 	var fox_leaders: Array = animals.markers(Rect2(0, 0, 100000, 100000)).filter(
 		func(entry: Dictionary) -> bool: return entry.type == "fox" and entry.get("is_leader", false))
-	if fox_leaders.size() != 2:
-		fail("Both fox dens must have a living leader available for inspection.")
+	if fox_leaders.size() != 4:
+		fail("All four fox dens must have a living leader available for inspection.")
 		return
 	var inspection: Dictionary = startup.beast_inspection(animals.visible_beast(fox_leaders[0].id))
 	if inspection.type != "fox" or inspection.label != "Лисица · Вожак" or inspection.rank != 11:
@@ -293,8 +294,16 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	detail.refresh_character()
 	if not status.visible or status.portrait.texture == null or status.health_bar.value != hero.hp or status.qi_bar.value != hero.qi:
 		return "The portrait and both resource meters must update without opening the character sheet."
+	hero.injury.suffer(Cultivation.Injury.Severity.LIGHT)
+	detail.refresh_character()
+	if not status.wound.visible or not status.wound.text.contains("Лёгкая травма") or not status.wound.text.contains("12 ч"):
+		return "The portrait must show a light injury and time remaining."
+	hero.injury.heal()
 	hero.hp = hp_before
 	hero.qi = qi_before
+	detail.refresh_character()
+	if status.wound.visible:
+		return "The injury notice must disappear on recovery."
 	var drag_from: Vector2 = status.header.get_global_rect().get_center()
 	var drag_by := Vector2(57.0, 40.0)
 	var status_before: Vector2 = status.position
@@ -322,8 +331,8 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	if journal == null or not journal.visible:
 		return "The attributes launcher must open the Wanderer's Scroll."
 	var scroll = panel.scroll
-	if scroll.page_buttons.size() != 4 or scroll.current_page != 0:
-		return "The scroll must open at Attributes and expose all four pages."
+	if scroll.page_buttons.size() != 5 or scroll.current_page != 0:
+		return "The scroll must open at Attributes and expose all five pages."
 	dock.backpack.pressed.emit()
 	await process_frame
 	await process_frame
@@ -362,7 +371,7 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	await process_frame
 	await process_frame
 	if not journal.workspace.encloses(journal.get_rect()) or not scroll.paper_scroll.get_global_rect().has_area():
-		return "The scroll and its content viewport must fit the minimum game window."
+		return "The scroll and its content viewport must fit the minimum game window. %s %s" % [journal.workspace, journal.get_rect()]
 	panel.close_all()
 	root.size = previous_size
 	await process_frame
@@ -376,13 +385,13 @@ func check_first_manual(view: Control) -> String:
 	var scroll = panel.scroll
 	if sim.get("silver") != 150:
 		return "A new hero must start with 150 silver."
-	if hero.active_manual != -1 or hero.manual_levels != PackedInt32Array([0, 0, 0]) or sim.scrolls[0] != 1:
+	if hero.active_manual != -1 or hero.manual_levels != Cultivation.empty_scrolls() or sim.scrolls[0] != 1:
 		return "A new hero must know no technique and have exactly one Qi Tempering manual in the backpack."
 	if detail.ability_bar.slotted_ability(0) >= 0:
 		return "The untrained hero must start with no usable cultivation ability."
 	tap_key(KEY_M)
 	hero.practice(1.0, 1.0)
-	if sim.hero_meditating or hero.manual_levels != PackedInt32Array([0, 0, 0]):
+	if sim.hero_meditating or hero.manual_levels != Cultivation.empty_scrolls():
 		return "Meditation must not advance any technique before the hero learns a manual."
 	tap_key(KEY_C)
 	if not scroll.meditation.disabled or scroll.practice_bar.visible:
@@ -412,6 +421,8 @@ func check_first_manual(view: Control) -> String:
 		return "Learning the first manual must open its Techniques entry."
 	if not scroll.technique_detail.text.contains("+0,5% к скорости передвижения"):
 		return "The first manual level must display the passive movement bonus."
+	if not scroll.technique_detail.text.contains("Очистка 50%"):
+		return "The first manual must state its purification efficiency."
 	tap_key(KEY_B)
 	sim.silver = 73
 	detail.refresh_character()
@@ -549,7 +560,8 @@ func check_ability_gameplay(view: Control) -> String:
 		return "Casting a defense must raise effective absorption and train that defense."
 	var before_reply: float = hero.qi
 	sim.advance(0.7)
-	var expected_loss := maxf(1.0, 180.0 - sim.abilities.effective_absorption(hero))
+	# The dummy calibrates its strike to leave 115 damage after passive absorption.
+	var expected_loss := maxf(1.0, 115.0 + unguarded - sim.abilities.effective_absorption(hero))
 	if not is_equal_approx(before_reply - hero.qi, expected_loss):
 		return "The target's return strike must go through the active guard before draining qi."
 	click_control(bar.slots[1], MOUSE_BUTTON_RIGHT)
@@ -711,6 +723,9 @@ func check_background_simulation(view: Control) -> String:
 	tap_key(KEY_C)
 	if view.terrain_view.character_panel.scroll.stat_values[4].text != sim.knowledge_rate_text():
 		return "The attributes panel must show the current per-day knowledge speed."
+	var qi_label: Label = view.terrain_view.character_panel.scroll.qi_text
+	if qi_label.mouse_filter == Control.MOUSE_FILTER_IGNORE or not qi_label.tooltip_text.contains("очищенная ци"):
+		return "Hovering over qi must explain local purification."
 	tap_key(KEY_C)
 	var sprite: Sprite2D = view.terrain_view.hero
 	if sprite.texture == standing or sprite.texture.get_height() * sprite.scale.y >= 1.8 or sprite.position != feet:
@@ -830,6 +845,8 @@ func check_background_simulation(view: Control) -> String:
 	if hero.pills[Market.CORE_PILL_INDEX] != 1 or not panel.core_pill_button.disabled:
 		return "The alchemist must deliver one pill and consume both inputs."
 	hero.pills[Market.CORE_PILL_INDEX] = 0
+	if not panel.offer_labels[Market.INSIGHT_OFFER].text.contains("+30"):
+		return "The shop must show the current knowledge per pill."
 	var ice_manual: Button = panel.offer_buttons[&"manual_1"]
 	if not ice_manual.text.contains("2000"):
 		return "The Black Crane shop must display the price of Ice Foundation."
@@ -862,7 +879,40 @@ func check_background_simulation(view: Control) -> String:
 	tap_key(KEY_C)
 	if scroll.current_page != 0 or not scroll.rank_title.text.contains(hero.title()):
 		return "The character screen must show current simulation stats."
+	sim.medicines[Market.INSIGHT] = 2
+	tap_key(KEY_B)
+	for slot in scroll.occupied_slots.size():
+		var entry: Dictionary = scroll.bag_items[scroll.occupied_slots[slot]]
+		if entry.kind == "medicine" and entry.index == Market.INSIGHT:
+			scroll.bag_slots[slot].pressed.emit()
+			break
+	if scroll.bag_action.disabled or not scroll.bag_action.text.contains("+30"):
+		return "The first insight pill must grant 30 knowledge."
+	scroll.bag_action.pressed.emit()
+	if sim.medicines[Market.INSIGHT] != 1 or not scroll.bag_action.text.contains("+27"):
+		return "The next dose must show the daily penalty in the backpack."
+	tap_key(KEY_C)
+	hero.injury.suffer(Cultivation.Injury.Severity.HEAVY)
+	hero.hp = hero.max_hp()
+	scroll.refresh()
+	if not scroll.practice_text.text.contains("Тяжёлая травма"):
+		return "The character sheet should explain the practice restriction."
+	sim.medicines[0] += 1
+	tap_key(KEY_B)
+	for slot in scroll.occupied_slots.size():
+		var entry: Dictionary = scroll.bag_items[scroll.occupied_slots[slot]]
+		if entry.kind == "medicine" and entry.index == 0:
+			scroll.bag_slots[slot].pressed.emit()
+			break
+	if scroll.bag_action.disabled:
+		return "Treatment should be selectable at full HP."
+	scroll.bag_action.pressed.emit()
+	if hero.injured:
+		return "The selected healing pill must cure the injury."
+	tap_key(KEY_C)
 	hero.rank = 10
+	hero.manual_levels[0] = 10
+	hero.select_manual(0)
 	hero.breakthrough = 100.0
 	hero.pills[0] = 2
 	hero.pills[1] = 1
@@ -873,6 +923,11 @@ func check_background_simulation(view: Control) -> String:
 	if not scroll.bag_action.disabled:
 		return "The backpack must disable a pill for the wrong cultivation stage."
 	scroll.bag_slots[0].pressed.emit()
+	if not scroll.bag_action.disabled or not scroll.bag_detail.text.contains("Заложение Основ"):
+		return "The current pill must explain the manual requirement."
+	hero.manual_levels[1] = 10
+	hero.select_manual(1)
+	scroll.refresh()
 	if scroll.bag_action.disabled:
 		return "The backpack must enable the correct pill when the hero is ready."
 	scroll.bag_action.pressed.emit()
@@ -1067,8 +1122,16 @@ func check_city(view: Control) -> String:
 	return ""
 
 func dialogue_approach(view: Control, resident) -> Vector2:
+	# Traffic near the gate can make a passer-by closer than the guard at 1.8 m.
+	for radius in [1.8, 1.25]:
+		var approach := dialogue_approach_at(view, resident, radius)
+		if approach.is_finite():
+			return approach
+	return Vector2.INF
+
+func dialogue_approach_at(view: Control, resident, radius: float) -> Vector2:
 	for direction in [Vector2.DOWN, Vector2.UP, Vector2.LEFT, Vector2.RIGHT]:
-		var point: Vector2 = resident.point + direction * 1.8
+		var point: Vector2 = resident.point + direction * radius
 		# E also activates arenas and portals. Speak to the resident from outside their range.
 		if view.town.arenas.any(func(arena: Rect2): return arena.grow(1.0).has_point(point)):
 			continue
@@ -1223,7 +1286,7 @@ func check_daylight(detail: Control) -> String:
 func check_world_lights(detail: Control) -> String:
 	var sim = detail.simulation
 	var lanterns := get_nodes_in_group(&"street_lanterns")
-	var count_by_city := PackedInt32Array([0, 0])
+	var count_by_city := PackedInt32Array([0, 0, 0])
 	for lantern in lanterns:
 		var point: Vector2 = detail.scenery_origin + lantern.position
 		var city: int = detail.town.city_at(point)
@@ -1235,8 +1298,8 @@ func check_world_lights(detail: Control) -> String:
 		var light_mask: int = lantern.light.range_item_cull_mask
 		if (light_mask & detail.ground.light_mask) == 0 or (light_mask & detail.hero_status.light_mask) != 0:
 			return "Street lanterns must illuminate the terrain and leave the HUD readable."
-	if mini(count_by_city[0], count_by_city[1]) < 8:
-		return "Both Crane cities must have street lanterns."
+	if mini(mini(count_by_city[0], count_by_city[1]), count_by_city[2]) < 8:
+		return "All three Crane cities must have street lanterns."
 	var previous: float = sim.elapsed
 	sim.elapsed = 22.0 * sim.SECONDS_PER_DAY / 24.0
 	detail.rebuild()
@@ -1307,6 +1370,7 @@ func check_hero_movement(view: Control) -> String:
 	var hero = view.simulation.hero
 	var original_levels: PackedInt32Array = hero.manual_levels.duplicate()
 	hero.manual_levels = PackedInt32Array([10, 20, 30])
+	hero.manual_levels.resize(Cultivation.MANUALS.size())
 	var before_bonus: Vector2 = view.hero_position
 	view.advance_hero(Vector2.RIGHT, 0.10)
 	var bonus_distance: float = view.hero_position.x - before_bonus.x

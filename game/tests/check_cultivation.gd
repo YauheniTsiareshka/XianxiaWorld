@@ -12,7 +12,26 @@ func _initialize() -> void:
 	print("PASS: cultivation, manual ranks, movement mastery, automatic escape and training combat")
 	quit()
 
+func practitioner_without_qi_bonus() -> Cultivation:
+	var student := Cultivation.new()
+	student.traits.root = Cultivation.Traits.Root.ICE
+	student.traits.gift = Cultivation.Traits.Gift.DEXTERITY
+	return student
+
 func check() -> String:
+	var starting_stats := [Vector3i(560, 100, 8), Vector3i(20000, 3000, 234), Vector3i(60000, 8900, 694)]
+	var growth := [Vector3i(700, 100, 8), Vector3i(1400, 150, 20), Vector3i(2100, 200, 50)]
+	for rank in range(1, 31):
+		var student := Cultivation.new(rank, 1.0, false)
+		var expected: Vector3i = starting_stats[student.realm()] + growth[student.realm()] * (student.level() - 1)
+		if student.max_qi() != expected.x or student.attack() != expected.y or student.absorption() != expected.z:
+			return "Wrong base statistics at %s" % student.title()
+		if rank == 20:
+			student.learn_manual(1)
+			student.manual_levels[1] = 20
+			student.qi = 26300.0
+			if not student.restore_state(student.save_state()) or student.qi != 26300.0 or student.absorption() != 534:
+				return "Previously accumulated qi and passive ice absorption must be preserved."
 	var rounded := Cultivation.new()
 	rounded.qi = 6.9
 	rounded.hp = 1.1
@@ -32,16 +51,16 @@ func check() -> String:
 	var rank_failure := check_manual_ranks_and_teleports()
 	if not rank_failure.is_empty():
 		return rank_failure
-	var test_practitioner := Cultivation.new()
+	var test_practitioner := practitioner_without_qi_bonus()
 	test_practitioner.practice(0.5, 1.0)
 	if not is_equal_approx(test_practitioner.manual_progress[0], 24.0 * 0.70 * 1.01 * 0.5):
 		return "Base cultivation speed must be thirty percent lower before bonuses."
-	var boosted := Cultivation.new()
+	var boosted := practitioner_without_qi_bonus()
 	boosted.practice(0.5, 1.0, 0.70, 0.20)
 	if not is_equal_approx(boosted.manual_progress[0], test_practitioner.manual_progress[0] * 1.90):
 		return "Terrain and artifact bonuses must add before multiplying by insight."
-	var hero := Cultivation.new()
-	if hero.max_hp() != 108.0 or hero.attack() != 100.0 or hero.absorption() != 65.0 or hero.max_qi() != 560.0:
+	var hero := practitioner_without_qi_bonus()
+	if hero.max_hp() != 108.0 or hero.attack() != 100.0 or hero.absorption() != 8.0 or hero.max_qi() != 560.0:
 		return "Qi Gathering level 1 must match the starting cultivation statistics."
 	hero.qi = 0.0
 	var days := 30.0 / (24.0 * Cultivation.BASE_CULTIVATION_SPEED * 1.01)
@@ -52,9 +71,11 @@ func check() -> String:
 		return "Recovery before leveling must use the previous qi maximum."
 
 	hero = Cultivation.new(10)
+	hero.manual_levels[Cultivation.STEEL] = 10
+	hero.select_manual(Cultivation.STEEL)
 	hero.practice(7.0, 1.0)
-	if not hero.ready_for_pill() or hero.can_break_through():
-		return "A ready cultivator still needs a pill of the next stage."
+	if not hero.ready_for_pill() or hero.can_break_through() or not hero.can_break_through(false):
+		return "Only the independent route is available without a pill."
 	hero.pills[0] = 1
 	if hero.attempt_breakthrough(0.75, 0.0) != Cultivation.Transition.FAILED:
 		return "The first ordinary pill must have a 50 percent chance."
@@ -75,10 +96,12 @@ func check() -> String:
 		return "A new manual must catch up independently from the personal level."
 
 	var veteran := Cultivation.new(20)
+	veteran.manual_levels[2] = 20
+	veteran.select_manual(2)
 	veteran.practice(5.0, 1.0)
 	veteran.pills[1] = 1
 	veteran.attempt_breakthrough(0.8, 0.1)
-	if not veteran.injured or not is_equal_approx(veteran.max_qi(), 26300.0 * 0.45):
+	if not veteran.injured or not is_equal_approx(veteran.max_qi(), 32600.0 * 0.45):
 		return "A failed Core breakthrough can leave a heavy injury and a reduced reserve."
 	veteran.qi = 0.0
 	veteran.practice(1.0, 1.0)

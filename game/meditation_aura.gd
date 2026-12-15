@@ -6,6 +6,8 @@ const STAGE_COLORS := [
 	[Color("e8edf2"), Color("fff9ed")],
 	[Color("5ed786"), Color("a7f078")],
 	[Color("f5ba42"), Color("ffdd8a")],
+	[Color("9371ff"), Color("e6cdff")],
+	[Color("55e4f2"), Color("fff3bc")],
 ]
 const TRAIL_STEPS := 16
 

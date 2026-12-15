@@ -17,7 +17,7 @@ func _ready() -> void:
 	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rows.add_theme_constant_override("separation", 2)
 	add_child(rows)
-	for index in 4:
+	for index in 6:
 		var row := Label.new()
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_theme_font_size_override("font_size", 15 if index == 0 else 13)
@@ -87,6 +87,10 @@ static func append_resources(lines: PackedStringArray, target: Dictionary, exact
 	var max_qi: float = target.get("max_qi", 0.0)
 	if max_qi > 0.0:
 		lines.append("Ци  " + resource_text(target.qi, max_qi, exact))
+	if target.has("injury"):
+		lines.append(target.injury)
+	if target.has("escort"):
+		lines.append("Охрана · " + target.escort)
 
 static func resource_text(current: float, maximum: float, exact: bool) -> String:
 	return "%.0f / %.0f" % [current, maximum] if exact else "%d%%" % roundi(clampf(current / maximum, 0.0, 1.0) * 100.0)

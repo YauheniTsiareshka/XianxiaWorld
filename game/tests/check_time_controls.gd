@@ -58,6 +58,9 @@ func run() -> void:
 	if meter.value != meter.max_value or caption.text != "1 д / 1 д":
 		fail("A completed skip must fill the meter and display the full simulated duration.")
 		return
+	if not sim.news.unread or not sim.news.summary.contains("24 ч 00 мин") or not sim.news.summary.contains("Закалка ци") or sim.news.practice.is_empty():
+		fail("A full skip should report its own elapsed time and training without ending the meditation.")
+		return
 	controls.speed_buttons[1].pressed.emit()
 	view.start_day_skip(2)
 	view._process(0.35)
@@ -84,6 +87,9 @@ func run() -> void:
 		fail("Combat at the edge of the radius must stop immediately, leave time paused and show the reason.")
 		return
 	view.time_skip_summary.hide()
+	if not sim.news.summary.contains("Пропуск прерван") or sim.news.summary.contains("24 ч 00 мин"):
+		fail("An interrupted skip must replace the prior report with the actual partial period.")
+		return
 	sim.clear_combat_visuals()
 	controls.skip_button.pressed.emit()
 	var beast = sim.wildlife.get("_beasts").values().front()

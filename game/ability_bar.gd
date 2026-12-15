@@ -11,6 +11,8 @@ const EMPTY_TOOLTIP := "Открыть умения\nПеретащи актив
 
 var simulation: Simulation
 var slots: Array[Button] = []
+var cooldowns: Array[Label] = []
+var ready_face := DockStyle.button_face(Color("29504d"), Color("f5d894"))
 var icons: Array[Texture2D] = []
 var slot_face := DockStyle.button_face(Color("142729"), Color("465c54"))
 var cast_face := DockStyle.button_face(Color("284a43"), Color("a6cba8"))
@@ -30,8 +32,9 @@ func _ready() -> void:
 	for index in simulation.abilities.slotted.size():
 		var slot := Button.new()
 		slot.name = "Slot%d" % index
-		slot.custom_minimum_size = Vector2(38, 38)
-		slot.add_theme_constant_override("icon_max_width", 26)
+		slot.custom_minimum_size = Vector2(50, 50)
+		slot.add_theme_font_size_override("font_size", 22)
+		slot.add_theme_constant_override("icon_max_width", 36)
 		slot.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		slot.expand_icon = true
 		slot.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -42,25 +45,45 @@ func _ready() -> void:
 		slot.set_drag_forwarding(drag_slot.bind(index), accepts_ability, drop_ability.bind(index))
 		slots.append(slot)
 		row.add_child(slot)
+		var timer := Label.new()
+		timer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		timer.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		timer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		timer.add_theme_font_size_override("font_size", 18)
+		timer.add_theme_color_override("font_outline_color", Color("10222a"))
+		timer.add_theme_constant_override("outline_size", 4)
+		slot.add_child(timer)
+		timer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		cooldowns.append(timer)
 		var number := Label.new()
 		number.text = str(index + 1)
 		number.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		number.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		number.add_theme_font_size_override("font_size", 11)
-		number.add_theme_color_override("font_color", Color("aac4b4"))
+		number.add_theme_font_size_override("font_size", 15)
+		number.add_theme_color_override("font_color", Color("fff3cd"))
+		number.add_theme_color_override("font_outline_color", Color("10222a"))
+		number.add_theme_constant_override("outline_size", 4)
 		slot.add_child(number)
 		number.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		number.offset_left = -16.0
 		number.offset_right = -3.0
-		number.offset_top = -17.0
+		number.offset_top = -21.0
 		number.offset_bottom = -2.0
 	refresh()
 
 func fit(bounds: Rect2, dock_left: float) -> void:
-	size = get_combined_minimum_size()
 	var left := bounds.position.x + 10.0
+	var available := dock_left - left - 8.0
+	var side := clampf(floorf((available - 30.0) / slots.size()), 38, 50)
+	if slots[0].custom_minimum_size.x != side:
+		for slot in slots:
+			slot.custom_minimum_size = Vector2.ONE * side
+			slot.add_theme_constant_override("icon_max_width", int(side) - 14)
+	size = get_combined_minimum_size()
 	var right := maxf(left, dock_left - size.x - 8.0)
 	position = Vector2(clampf(bounds.get_center().x - size.x * 0.5, left, right), bounds.end.y - size.y - 10.0)
+	if size.x > available:
+		position.y -= 56
 
 func refresh() -> void:
 	var hero := simulation.hero
@@ -72,11 +95,18 @@ func refresh() -> void:
 		slot.icon = icons[id] if filled else null
 		slot.text = "" if filled else "+"
 		var face := cast_face if filled and id == simulation.abilities.casting else slot_face
+		if filled and simulation.abilities.empowered(id):
+			face = ready_face
+		var left := simulation.abilities.cooldown_remaining(id)
+		cooldowns[index].visible = left > 0.0
+		if left > 0.0:
+			cooldowns[index].text = str(ceili(left))
+		slot.self_modulate = Color("7a8c94") if left > 0.0 else Color.WHITE
 		if slot.get_theme_stylebox("normal") != face:
 			slot.add_theme_stylebox_override("normal", face)
 		var tooltip := EMPTY_TOOLTIP
 		if filled:
-			tooltip = AbilityStyle.ability_tooltip(hero, id)
+			tooltip = AbilityStyle.ability_tooltip(hero, id, simulation.abilities)
 			var reason := simulation.abilities.cast_requirement(hero, id, simulation.hero_point, available)
 			if not reason.is_empty():
 				tooltip += "\n\n" + reason

@@ -31,6 +31,8 @@ func check_map(data: Dictionary) -> String:
 	var polygons: Array[PackedVector2Array] = []
 	var counts := {}
 	for region in data.regions:
+		if region.id == 17 and region.get("name") != "Область Журавля":
+			return "Region 17 must be named."
 		var polygon := points(region.polygon)
 		var region_area := area(polygon)
 		var center := Vector2(region.center[0], region.center[1])

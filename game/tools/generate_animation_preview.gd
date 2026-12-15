@@ -60,7 +60,7 @@ func run() -> void:
 	for realm in Cultivation.STAGES.size():
 		clips.append(await record_meditation(realm, false))
 		clips.append(await record_meditation(realm, true))
-	for realm in Cultivation.PILLS.size():
+	for realm in Cultivation.HIGHEST_MANUAL_STAGE:
 		clips.append(await record_breakthrough(realm))
 	clips.append(await record_basic_attack())
 	for id in Cultivation.ABILITY_LAYOUT.size():
@@ -121,7 +121,7 @@ func record_meditation(realm: int, train_ability: bool) -> Dictionary:
 	if detail.lotus_poses.size() != 3:
 		return {}
 	simulation.hero = Cultivation.new(realm * Cultivation.LEVELS_PER_REALM + 1)
-	var ability := Cultivation.ability_id(realm, Cultivation.AbilityType.ATTACK)
+	var ability := Cultivation.ability_id(simulation.hero.active_manual, Cultivation.AbilityType.ATTACK)
 	detail.facing = 0
 	var previous_scale: float = detail.tile_pixels
 	var notice_visible: bool = detail.hero_activity.visible
@@ -152,6 +152,9 @@ func record_meditation(realm: int, train_ability: bool) -> Dictionary:
 
 func record_breakthrough(realm: int) -> Dictionary:
 	var cultivator := Cultivation.new((realm + 1) * Cultivation.LEVELS_PER_REALM)
+	var book: int = Cultivation.DEFAULT_MANUAL[realm + 1]
+	cultivator.manual_levels[book] = cultivator.rank
+	cultivator.select_manual(book)
 	cultivator.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	cultivator.pills[realm] = 1
 	cultivator.failed_attempts = 5
@@ -186,7 +189,10 @@ func record_ability(id: int) -> Dictionary:
 	var manual := Cultivation.ability_manual(id)
 	var kind := Cultivation.ability_kind(id)
 	var defence := kind == Cultivation.AbilityType.DEFENCE
-	simulation.hero = Cultivation.new(maxi(manual * 10 + 1, Cultivation.ABILITY_UNLOCK_LEVELS[kind]))
+	var level := maxi(Cultivation.MANUALS[manual].ceiling - 9, Cultivation.ABILITY_UNLOCK_LEVELS[kind])
+	simulation.hero = Cultivation.new(level, 1.0, false)
+	simulation.hero.manual_levels[manual] = level
+	simulation.hero.select_manual(manual)
 	simulation.abilities = Abilities.new()
 	simulation.hero_meditating = false
 	detail.facing = 1
@@ -208,7 +214,7 @@ func record_ability(id: int) -> Dictionary:
 	return await capture(ability.name, "Умения", school + " · " + Cultivation.ABILITY_TYPES[kind], ceili(duration * FPS), simulate)
 
 func record_teleport(id: int) -> Dictionary:
-	var passive := id == Cultivation.WATER_ESCAPE
+	var passive := Cultivation.ability_kind(id) == Cultivation.AbilityType.ESCAPE
 	var away := Cultivation.aims_away_from_cursor(id)
 	var point := Abilities.TARGET_POINT + Vector2.RIGHT * 5.0 if passive else TOWN_CENTER
 	var direction := Vector2.LEFT if away else Vector2.RIGHT
@@ -218,7 +224,7 @@ func record_teleport(id: int) -> Dictionary:
 		return {}
 	var camera := (Abilities.TARGET_POINT if passive else point).lerp(destination, 0.5)
 	var previous_scale: float = detail.tile_pixels
-	detail.tile_pixels = 12.0 if passive else 16.0
+	detail.tile_pixels = minf(12.0 if passive else 16.0, 325.0 / (reach + (5.0 if passive else 0.0)))
 	detail.face_direction(direction)
 	place_hero(point, camera)
 	if passive:

@@ -72,6 +72,8 @@ func run() -> void:
 	model.silver = 671
 	model.society.treasuries[0] = 250
 	model.society.treasuries[1] = 762
+	model.society.treasuries[2] = 491
+	model.market.funds[2] = 376
 	model.market.funds[0] = 55
 	model.market.funds[1] = 925
 	model.abilities.clear_slot(0)
@@ -86,7 +88,7 @@ func run() -> void:
 	resident.rival = rival
 	model.wildlife.advance(0.0, 270)
 	var dens := get_dens(model)
-	if dens.size() != 12 or not dens[0].raiding:
+	if dens.size() != 18 or not dens[0].raiding:
 		fail("The fixture must include a raid.")
 		return
 	var destroyed: int = dens[0].id
@@ -144,7 +146,7 @@ func run() -> void:
 	if restored.beast_materials != PackedInt32Array([2, 0, 0, 1, 1, 1, 2]):
 		fail("Hides, fangs and cores must survive a restart in the backpack.")
 		return
-	if restored.society.treasuries != PackedInt32Array([250, 762]) or restored.market.funds != PackedInt32Array([55, 925]) or restored.residents[14].rival != restored.residents[15] or restored.residents[14].silver != 314:
+	if restored.society.treasuries != PackedInt32Array([250, 762, 491]) or restored.market.funds != PackedInt32Array([55, 925, 376]) or restored.residents[14].rival != restored.residents[15] or restored.residents[14].silver != 314:
 		fail("Town treasuries, market accounts and resident relationships must survive a restart.")
 		return
 	var changed := difference(restored.society.save_state(), expected_society, "society")

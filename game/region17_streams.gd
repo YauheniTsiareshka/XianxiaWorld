@@ -57,6 +57,7 @@ class Course:
 	var bounds: Rect2
 
 var courses: Array[Course] = []
+var bounds := Rect2()
 var detour_points := PackedVector2Array()
 var noise: FastNoiseLite
 
@@ -91,6 +92,7 @@ func _init(detail_noise: FastNoiseLite) -> void:
 				course.centerline.append(section.end)
 				course.bounds = course.bounds.merge(section.bounds) if course.bounds.has_area() else section.bounds
 		courses.append(course)
+		bounds = bounds.merge(course.bounds) if bounds.has_area() else course.bounds
 
 func segments_near(area: Rect2) -> Array[Segment]:
 	var result: Array[Segment] = []
@@ -120,8 +122,10 @@ func bank_contains(point: Vector2, margin: float) -> bool:
 	return false
 
 func water_crossed(from: Vector2, to: Vector2) -> bool:
-	var bounds := Rect2(from, Vector2.ZERO).expand(to).grow(0.72)
-	var nearby := segments_near(bounds)
+	var sweep := Rect2(from, Vector2.ZERO).expand(to).grow(0.72)
+	if not bounds.intersects(sweep):
+		return false
+	var nearby := segments_near(sweep)
 	if nearby.is_empty():
 		return false
 	var length := from.distance_to(to)

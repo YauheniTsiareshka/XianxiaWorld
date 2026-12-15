@@ -9,6 +9,7 @@ const WalkingCollision = preload("res://walking_collision.gd")
 
 const INITIAL_DENS := 10
 const FOX_DENS := 2
+const EXTRA_DENS := 6
 const FOX_FOUNDER_RANK := Cultivation.LEVELS_PER_REALM + 1
 const SPECIES := ["wolf", "bear", "fox"]
 const SPECIES_NAMES := {"wolf": "Волк", "bear": "Медведь", "fox": "Лисица"}
@@ -19,11 +20,23 @@ const SPECIES_STATS := {
 	"bear": {"attack": 105.0, "hp": 140.0, "pace": 4.1, "radius": 0.85},
 	"fox": {"attack": 65.0, "hp": 66.0, "pace": 5.8, "radius": 0.49},
 }
-const COHORT_SIZE := 5
+const FOUNDERS := 5
+const COHORT_SIZE := 7
 const CYCLE_DAYS := 30
 const RAID_SIZE := 50
 const BEAST_HEART := "Сердце зверя"
 const STEP := 0.125
+# 1 MiB of tile samples. Evict one old block at a time as the packs travel.
+const BLOCK_SIDE := 32
+const CACHE_BLOCKS := 1024
+const MEDIUM_TICKS := 8
+const DISTANT_TICKS := 32
+const FULL_RADIUS := 48.0
+const HERO_RADIUS := 200.0
+const MEDIUM_RADIUS := 300.0
+# Count updates, including repeated patrols in a long skip. For small groups
+# the scheduling cost exceeds the time saved by parallel movement.
+const PARALLEL_MIN := 1536
 const RAID_REACH := 6.5
 const RAID_DURATION := 28.0
 const DEN_HIT_RADIUS := 2.0
@@ -106,10 +119,16 @@ class Den:
 	var next_raid := 0
 	var raid_ends := INF
 	var route := PackedVector2Array()
+	var idle_ticks := 0
+	var checked_radius := -1.0
+	var open_ground := false
 
 	func territory() -> float:
 		return 25.0 + 1.8 * beasts.size()
 
+var threaded := true
+var open_area: Callable
+var parallel_batches := 0
 var _region := PackedVector2Array()
 var _bounds := Rect2()
 var _cities := PackedVector2Array()
@@ -120,7 +139,9 @@ var _hit_target := Callable()
 var _hit_city := Callable()
 var _dens: Dictionary[int, Den] = {}
 var _beasts: Dictionary[int, Beast] = {}
-var _walkable_tiles: Dictionary[Vector2i, bool] = {}
+var _walkable_blocks: Dictionary[Vector2i, PackedByteArray] = {}
+var _block_order: Array[Vector2i] = []
+var _next_block := 0
 var _random := RandomNumberGenerator.new()
 var _day := 0
 var _clock := 0.0
@@ -136,7 +157,8 @@ func setup(region: PackedVector2Array, land: Callable, cities: PackedVector2Arra
 	_day = day
 	_dens.clear()
 	_beasts.clear()
-	_walkable_tiles.clear()
+	_clear_terrain_cache()
+	parallel_batches = 0
 	_next_den = 0
 	_next_beast = 0
 	_clock = 0.0
@@ -152,6 +174,18 @@ func setup(region: PackedVector2Array, land: Callable, cities: PackedVector2Arra
 		if point.is_finite():
 			_add_den(point, "wolf" if index % 2 == 0 else "bear", day)
 	_seed_fox_dens(day)
+	_seed_extra_dens(day)
+
+func _seed_extra_dens(day: int) -> void:
+	if _region.size() < 3 or not _land.is_valid():
+		return
+	var original_state := _random.state
+	for index in EXTRA_DENS:
+		var near := _cities[index % _cities.size()] if not _cities.is_empty() else Vector2.INF
+		var point := _find_den_site(near, 310.0, 740.0)
+		if point.is_finite():
+			_add_den(point, SPECIES[index % SPECIES.size()], day)
+	_random.state = original_state
 
 func _seed_fox_dens(day: int) -> void:
 	# Site selection for the added dens leaves the original wildlife RNG state intact.
@@ -182,7 +216,7 @@ func save_state(people: Array) -> Dictionary:
 			"leader_id": den.leader_id,
 			"next_birth": den.next_birth, "replace_on": den.replace_on, "claimed": den.claimed,
 			"raid_city": den.raid_city, "next_raid": den.next_raid, "raid_ends": den.raid_ends,
-			"route": den.route.duplicate(),
+			"route": den.route.duplicate(), "idle_ticks": den.idle_ticks,
 		})
 	var beast_records: Array[Dictionary] = []
 	for beast: Beast in _beasts.values():
@@ -248,7 +282,8 @@ func restore_state(data: Variant, people: Array) -> bool:
 	_next_beast = data.next_beast
 	_random.seed = data.random_seed
 	_random.state = data.random_state
-	_walkable_tiles.clear()
+	_clear_terrain_cache()
+	parallel_batches = 0
 	if legacy:
 		_seed_fox_dens(_day)
 	return true
@@ -292,6 +327,10 @@ func _restore_den(record: Variant, day: int, next_den: int, legacy: bool) -> Den
 	den.next_raid = record.next_raid
 	den.raid_ends = record.raid_ends
 	den.route = record.route.duplicate()
+	var idle: Variant = record.get("idle_ticks", 0)
+	if not idle is int or idle < 0 or idle >= DISTANT_TICKS:
+		return null
+	den.idle_ticks = idle
 	return den
 
 func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, people: Array, legacy: bool) -> Beast:
@@ -358,19 +397,163 @@ static func _has_save_fields(record: Variant, fields: Dictionary) -> bool:
 static func _is_timer(value: float) -> bool:
 	return is_finite(value) and value >= 0.0
 
-func advance(delta: float, day: int) -> void:
+# An empty observer list supplied by the world is meaningful. Standalone
+# callers without visibility information retain full simulation.
+func advance(delta: float, day: int, observers: Variant = null, hero := Vector2.INF) -> void:
 	if day > _day:
 		_day = day
 		_advance_days()
 	_time_buffer += maxf(0.0, delta)
-	while _time_buffer >= STEP:
-		_time_buffer -= STEP
+	var ticks := floori(_time_buffer / STEP)
+	if ticks == 0:
+		return
+	_time_buffer -= ticks * STEP
+	var active: Array[Den] = []
+	var positions := PackedVector2Array()
+	if observers != null:
+		for person in observers:
+			if person.alive:
+				positions.append(person.point)
+	var batch := PatrolBatch.new()
+	var coastal: Array[Patrol] = []
+	for den: Den in _dens.values():
+		if den.beasts.is_empty():
+			continue
+		var stride := 1 if observers == null else _detail(den, positions, hero)
+		if stride == 1:
+			den.idle_ticks = 0
+			active.append(den)
+			continue
+		# Never apply a distant movement backlog next to a newly arrived player.
+		den.idle_ticks = mini(den.idle_ticks, stride - 1)
+		var first_tick := roundi(_clock / STEP) + stride - den.idle_ticks
+		den.idle_ticks += ticks
+		if den.idle_ticks < stride:
+			continue
+		@warning_ignore("integer_division")
+		var count := den.idle_ticks / stride
+		den.idle_ticks %= stride
+		var radius := den.territory() + 4.0
+		if den.checked_radius != radius:
+			den.checked_radius = radius
+			den.open_ground = open_area.is_valid() and open_area.call(den.point, radius)
+		var job := Patrol.new(den, first_tick, stride, count, _random.seed)
+		if den.open_ground:
+			batch.jobs.append(job)
+			batch.updates += den.beasts.size() * count
+		else:
+			coastal.append(job)
+	var group := -1
+	if threaded and batch.jobs.size() >= 2 and batch.updates >= PARALLEL_MIN and OS.get_processor_count() > 1:
+		group = WorkerThreadPool.add_group_task(batch.run, batch.jobs.size(), 2, true, "Wildlife patrols")
+		parallel_batches += 1
+	# Only the main thread queries the terrain. Do it while workers patrol
+	# the open ground, then join before any targeting or combat callbacks.
+	for job in coastal:
+		job.run(_walkable)
+	if group >= 0:
+		WorkerThreadPool.wait_for_group_task_completion(group)
+	else:
+		for job in batch.jobs:
+			job.run()
+	for tick in ticks:
 		_clock += STEP
-		for den: Den in _dens.values():
+		for den in active:
 			if den.raid_city >= 0 and _clock >= den.raid_ends:
 				_stop_raid(den)
 			for beast in den.beasts:
 				_advance_beast(beast, den)
+
+func _detail(den: Den, positions: PackedVector2Array, hero: Vector2) -> int:
+	if den.raid_city >= 0 or den.hp <= 0.0 or den.claimed:
+		return 1
+	var radius := den.territory() + 4.0
+	var closest := den.point.distance_squared_to(hero)
+	if closest <= (radius + HERO_RADIUS) ** 2:
+		return 1
+	var near := (radius + FULL_RADIUS) ** 2
+	for point in positions:
+		closest = minf(closest, den.point.distance_squared_to(point))
+		if closest <= near:
+			return 1
+	for beast in den.beasts:
+		if beast.target != null or beast.berserk or is_finite(beast.windup_until) or _clock - beast.hurt_at < 4.0:
+			return 1
+		# Displaced animals (e.g. after a raid) can encounter people far from home.
+		if beast.point.distance_squared_to(den.point) > radius * radius:
+			return 1
+	return MEDIUM_TICKS if closest <= (radius + MEDIUM_RADIUS) ** 2 else DISTANT_TICKS
+
+# Each job owns a disjoint pack until the barrier. No scene nodes, signals,
+# world RNG, shared dictionaries or land callbacks on the pool.
+class PatrolBatch:
+	var jobs: Array[Patrol] = []
+	var updates := 0
+
+	func run(index: int) -> void:
+		jobs[index].run()
+
+class Patrol:
+	var pack: Den
+	var first: int
+	var stride: int
+	var count: int
+	var world_seed: int
+
+	func _init(den: Den, tick: int, interval: int, steps: int, key: int) -> void:
+		pack = den
+		first = tick
+		stride = interval
+		count = steps
+		world_seed = key
+
+	func run(walkable := Callable()) -> void:
+		var random := RandomNumberGenerator.new()
+		var radius := pack.territory()
+		var duration := stride * STEP
+		for i in count:
+			# Same choices regardless of scheduling and outer time-step grouping.
+			random.seed = world_seed ^ (pack.id * 1000000007) ^ (first + stride * i)
+			for beast in pack.beasts:
+				if beast.rank > 0:
+					var capacity := beast.max_qi()
+					beast.qi = minf(capacity, beast.qi + capacity * 0.06 * duration)
+				if not beast.destination.is_finite() or beast.point.distance_squared_to(beast.destination) < 0.5625 \
+						or beast.destination.distance_squared_to(pack.point) > radius * radius:
+					beast.destination = pack.point + Vector2.from_angle(random.randf_range(0, TAU)) * random.randf_range(2.0, radius)
+					if walkable.is_valid() and not walkable.call(beast.destination):
+						beast.destination = Vector2.INF
+						continue
+				var goal := beast.point.move_toward(beast.destination, beast.speed() * duration)
+				if walkable.is_valid():
+					var samples := ceili(beast.point.distance_to(goal) / 0.6)
+					for j in range(1, samples + 1):
+						if not walkable.call(beast.point.lerp(goal, float(j) / samples)):
+							goal = beast.point
+							beast.destination = Vector2.INF
+							break
+				beast.face_toward(goal)
+				beast.point = goal
+				beast.previous = goal
+
+# A scout can see nearby dens only. Suggest a waypoint only when both legs
+# clear the territory, so the party cannot keep re-routing around the same den.
+func scout_detour(origin: Vector2, goal: Vector2) -> Vector2:
+	for den: Den in _dens.values():
+		if den.hp <= 0.0 or den.beasts.is_empty() or origin.distance_squared_to(den.point) > 80.0 * 80.0:
+			continue
+		var safe := den.territory() + 8.0
+		var foot := Geometry2D.get_closest_point_to_segment(den.point, origin, goal)
+		if foot.distance_to(den.point) >= safe or foot == origin or foot == goal:
+			continue
+		var side := den.point.direction_to(foot) if foot != den.point else origin.direction_to(goal).orthogonal()
+		var via := den.point + side * (safe + 12.0)
+		if via.distance_to(foot) > 60.0:
+			continue
+		if Geometry2D.get_closest_point_to_segment(den.point, origin, via).distance_to(den.point) >= safe \
+				and Geometry2D.get_closest_point_to_segment(den.point, via, goal).distance_to(den.point) >= safe:
+			return via
+	return Vector2.INF
 
 func den_point(id: int) -> Vector2:
 	var den: Den = _dens.get(id)
@@ -450,14 +633,51 @@ func hero_step_is_clear(from: Vector2, to: Vector2, hero_radius: float) -> bool:
 				return false
 	return true
 
+const HUNT_CELL := 160.0
+var _hunt_cells: Dictionary[Vector2i, Array] = {}
+var _index_hunts := false
+
+# No wildlife movement takes place during the society decision phase.
+# A kill can remove an animal, so verify membership before selecting it.
+func begin_hunt_queries() -> void:
+	_index_hunts = true
+
+func end_hunt_queries() -> void:
+	_index_hunts = false
+	_hunt_cells.clear()
+
 func hunt_target(origin: Vector2, reach: float, eligible: Callable) -> Beast:
 	var best := reach * reach
 	var nearest: Beast
-	for beast: Beast in _beasts.values():
-		var distance := origin.distance_squared_to(beast.point)
-		if distance < best and eligible.call(beast):
-			nearest = beast
-			best = distance
+	if not _index_hunts or reach > HUNT_CELL * 3.0:
+		for beast: Beast in _beasts.values():
+			var distance := origin.distance_squared_to(beast.point)
+			if distance < best and eligible.call(beast):
+				nearest = beast
+				best = distance
+		return nearest
+	if _hunt_cells.is_empty():
+		for beast: Beast in _beasts.values():
+			var cell := Vector2i((beast.point / HUNT_CELL).floor())
+			if not _hunt_cells.has(cell):
+				_hunt_cells[cell] = []
+			_hunt_cells[cell].append(beast)
+	var low := Vector2i(((origin - Vector2.ONE * reach) / HUNT_CELL).floor())
+	var high := Vector2i(((origin + Vector2.ONE * reach) / HUNT_CELL).floor())
+	for y in range(low.y, high.y + 1):
+		for x in range(low.x, high.x + 1):
+			var cell := Vector2i(x, y)
+			if not _hunt_cells.has(cell):
+				continue
+			for beast: Beast in _hunt_cells[cell]:
+				var distance := origin.distance_squared_to(beast.point)
+				if distance > best or not _beasts.has(beast.id):
+					continue
+				if distance == best and (nearest == null or beast.id > nearest.id):
+					continue
+				if eligible.call(beast):
+					nearest = beast
+					best = distance
 	return nearest
 
 func strike_segment(from: Vector2, to: Vector2, width: float, damage: float, day: int) -> Dictionary:
@@ -577,10 +797,10 @@ func _add_den(point: Vector2, kind: String, born: int) -> void:
 	den.hp = 475.0 if kind == "bear" else 390.0
 	den.next_birth = born + CYCLE_DAYS
 	_dens[den.id] = den
-	_spawn_beasts(den, born, FOX_FOUNDER_RANK if kind == "fox" else 0)
+	_spawn_beasts(den, born, FOX_FOUNDER_RANK if kind == "fox" else 0, FOUNDERS)
 
-func _spawn_beasts(den: Den, born: int, founder_rank := 0) -> void:
-	for index in COHORT_SIZE:
+func _spawn_beasts(den: Den, born: int, founder_rank := 0, count := COHORT_SIZE) -> void:
+	for index in count:
 		var beast := Beast.new()
 		beast.id = _next_beast
 		_next_beast += 1
@@ -649,15 +869,29 @@ func _roam_point(origin: Vector2, reach: float) -> Vector2:
 func _on_land(point: Vector2) -> bool:
 	return _bounds.has_point(point) and Geometry2D.is_point_in_polygon(point, _region) and bool(_land.call(point))
 
+func _clear_terrain_cache() -> void:
+	_walkable_blocks.clear()
+	_block_order.clear()
+	_next_block = 0
+
 func _walkable(point: Vector2) -> bool:
 	var tile := Vector2i(point.floor())
-	if _walkable_tiles.has(tile):
-		return _walkable_tiles[tile] and Geometry2D.is_point_in_polygon(point, _region)
-	if _walkable_tiles.size() >= 16384:
-		_walkable_tiles.clear()
-	var walkable := _on_land(Vector2(tile) + Vector2(0.5, 0.5))
-	_walkable_tiles[tile] = walkable
-	return walkable and Geometry2D.is_point_in_polygon(point, _region)
+	var key := Vector2i((point / BLOCK_SIDE).floor())
+	var local := tile - key * BLOCK_SIDE
+	var index := local.y * BLOCK_SIDE + local.x
+	var block: PackedByteArray = _walkable_blocks.get(key, PackedByteArray())
+	if block.is_empty():
+		if _block_order.size() == CACHE_BLOCKS:
+			_walkable_blocks.erase(_block_order[_next_block])
+			_block_order[_next_block] = key
+			_next_block = (_next_block + 1) % CACHE_BLOCKS
+		else:
+			_block_order.append(key)
+		block.resize(BLOCK_SIDE * BLOCK_SIDE)
+		_walkable_blocks[key] = block
+	if block[index] == 0:
+		block[index] = 2 if _on_land(Vector2(tile) + Vector2(0.5, 0.5)) else 1
+	return block[index] == 2 and Geometry2D.is_point_in_polygon(point, _region)
 
 func _advance_beast(beast: Beast, den: Den) -> void:
 	beast.previous = beast.point

@@ -56,6 +56,7 @@ var time_skip_summary := AcceptDialog.new()
 var playback_speed := 1
 var playback_paused := false
 var skip_started_at := 0.0
+var skip_checkpoint := {}
 var skip_until := -1.0
 var skip_interrupted := false
 
@@ -240,6 +241,7 @@ func start_day_skip(days := 1) -> void:
 	if days <= 0 or not loaded or not session_started or campaign_paused or time_skip_overlay.visible or simulation.hero.hp <= 0.0:
 		return
 	skip_started_at = simulation.elapsed
+	skip_checkpoint = simulation.news_checkpoint()
 	skip_until = skip_started_at + days * WorldSimulation.SECONDS_PER_DAY
 	skip_interrupted = false
 	for cue in simulation.combat_visuals:
@@ -271,6 +273,8 @@ func advance_day_skip() -> void:
 	if not skip_interrupted and simulation.elapsed < skip_until:
 		return
 	skip_until = -1.0
+	simulation.finish_summary(skip_checkpoint, "Пропуск прерван" if skip_interrupted else "Пропуск времени")
+	skip_checkpoint = {}
 	if skip_interrupted:
 		playback_paused = true
 		var minutes := floori(simulated_minutes + 0.000001)
@@ -313,7 +317,7 @@ func read_world() -> void:
 	var updated: Array[Dictionary] = []
 	for region in document.regions:
 		updated.append({
-			"id": int(region.id), "biome": region.biome, "area": region.area_km2,
+			"id": int(region.id), "name": region.get("name", ""), "biome": region.biome, "area": region.area_km2,
 			"center": Vector2(region.center[0], region.center[1]),
 			"points": WorldData.decode_points(region.polygon),
 		})
@@ -378,6 +382,9 @@ func start_campaign(from_save: bool) -> void:
 	if from_save and not restore_game():
 		title_menu.configure(true, 0, true, "Сохранение не удалось загрузить")
 		return
+	if not from_save and title_menu != null:
+		simulation.hero.traits.root = title_menu.selection.root
+		simulation.hero.traits.gift = title_menu.selection.gift
 	session_started = true
 	if from_save:
 		pause_loaded_game()
@@ -407,16 +414,15 @@ func _gui_input(event: InputEvent) -> void:
 	if not frame.has_point(event.position):
 		return
 	var point: Vector2 = (event.position - frame.position) * 100.0 / frame.size.x
-	if event.double_click and loaded:
-		open_terrain(Vector2i(point * 1000.0), "Участок материка")
-		accept_event()
-		return
 	selected = -1
 	for index in regions.size():
 		if Geometry2D.is_point_in_polygon(point, regions[index].points):
 			selected = index
 			break
-	update_buttons()
+	if event.double_click and loaded:
+		open_terrain(Vector2i(point * 1000.0), selected_caption())
+	else:
+		update_buttons()
 	accept_event()
 
 func update_buttons() -> void:
@@ -431,9 +437,14 @@ func update_buttons() -> void:
 	update_time_controls()
 	queue_redraw()
 
+func selected_caption() -> String:
+	if selected >= 0 and not regions[selected].name.is_empty():
+		return regions[selected].name
+	return "Участок материка"
+
 func open_selected_region() -> void:
 	if selected >= 0:
-		open_terrain(Vector2i(regions[selected].center * 1000.0), "Участок материка")
+		open_terrain(Vector2i(regions[selected].center * 1000.0), selected_caption())
 
 func open_starting_shore() -> void:
 	open_terrain(simulation.hero_point, "Побережье материка", true)
@@ -522,8 +533,12 @@ func draw_legend(font: Font, origin: Vector2) -> void:
 		if selected >= 0:
 			var region := regions[selected]
 			var description: String = "%02d  ·  %s" % [region.id, WorldData.BIOMES[region.biome][0]]
+			var detail := "%.1f км²" % region.area
+			if not region.name.is_empty():
+				description = "%02d  ·  %s" % [region.id, region.name]
+				detail = "%s  ·  %s" % [WorldData.BIOMES[region.biome][0], detail]
 			draw_string(font, at + Vector2(0, 32), description, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
-			draw_string(font, at + Vector2(0, 54), "%.1f км²" % region.area, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
+			draw_string(font, at + Vector2(0, 54), detail, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
 		else:
 			draw_string(font, at + Vector2(0, 32), "Выберите область", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
 

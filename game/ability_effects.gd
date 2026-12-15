@@ -5,7 +5,7 @@ const Cultivation = preload("res://cultivation_state.gd")
 const HeroAbilities = preload("res://hero_abilities.gd")
 const MeditationAura = preload("res://meditation_aura.gd")
 const TownResident = preload("res://town_resident.gd")
-const TINTS := [Color("89e0ad"), Color("94d9ff"), Color("69dedc")]
+const TINTS := [Color("89e0ad"), Color("94d9ff"), Color("69dedc"), Color("ff7734"), Color("96bff8"), Color("87de54"), Color("7ce3ba"), Color("ffc582"), Color("b497ff"), Color("ff3159")]
 const WAVE_TINT := Color("71eacb")
 const ORB_TINT := Color("62cddd")
 const ICE_FLIGHT_TIME := 0.40
@@ -48,22 +48,43 @@ func _draw() -> void:
 		var to := combat.beam_to - origin - Vector2(0.0, 0.9)
 		var tint: Color = Color("f29d72") if combat.beam_ability < 0 else TINTS[Cultivation.ability_manual(combat.beam_ability)]
 		tint.a = combat.beam_remaining / HeroAbilities.BEAM_DURATION
-		draw_line(from, to, Color(tint, tint.a * 0.35), 0.3, true)
-		draw_line(from, to, tint, 0.08, true)
-		draw_circle(to, 0.20, tint, false, 0.07, true)
+		if combat.beam_ability >= 0:
+			draw_spell_impact(to, combat.beam_ability, tint.a)
+		else:
+			draw_line(from, to, Color(tint, tint.a * 0.35), 0.3, true)
+			draw_line(from, to, tint, 0.08, true)
+			draw_circle(to, 0.20, tint, false, 0.07, true)
 	var hero := simulation.hero_point - origin
 	if aim_ability >= 0 and aim_direction != Vector2.ZERO:
 		draw_aim(hero)
-	if combat.guard_remaining > 0.0:
-		draw_guard(hero, combat.guard_ability, combat.guard_remaining)
+	draw_defence(hero, combat)
 	if combat.casting >= 0:
 		draw_cast(hero, ice_target, combat.casting, simulation.hero.ability_prepare_time(combat.casting), combat.cast_remaining)
 	if simulation.hero.breaking_through():
 		draw_breakthrough_charge(hero, simulation.hero)
 	for resident in visible_residents:
+		if simulation.society.sect.active_lessons.has(resident):
+			draw_lesson(resident, simulation.society.sect.active_lessons[resident])
+		if simulation.resident_fights.has(resident):
+			draw_defence(resident.point - origin, simulation.resident_fights[resident].abilities)
 		if resident.cultivation != null and resident.cultivation.breaking_through():
 			draw_breakthrough_charge(resident.point - origin, resident.cultivation)
 	draw_region_combat()
+
+func draw_lesson(mentor: TownResident, pupil: TownResident) -> void:
+	var branch := mentor.cultivation.active_manual
+	var start := mentor.point - origin - Vector2(0, 0.78)
+	var end := pupil.point - origin - Vector2(0, 1.1)
+	var axis := start.direction_to(end)
+	var phase := fposmod(simulation.elapsed * 0.55 + branch * 0.28, 1.0)
+	for i in 4:
+		var t := phase - 0.055 * i
+		if t <= 0.0:
+			continue
+		var p := start.lerp(end, t) + axis.orthogonal() * sin(t * TAU) * 0.24
+		var glow := sin(t * PI) * (1.0 - i * 0.21)
+		draw_circle(p, 0.27, Color(TINTS[branch], glow * 0.3))
+		draw_mote(p, axis.rotated(t * PI), branch, 0.23 - 0.04 * i, glow)
 
 func draw_breakthrough_charge(feet: Vector2, cultivator: Cultivation) -> void:
 	var colors := MeditationAura.colors_for_realm(cultivator.realm())
@@ -119,13 +140,9 @@ func draw_region_combat() -> void:
 	for cue in simulation.combat_visuals:
 		var from: Vector2 = cue.from - origin
 		var to: Vector2 = cue.to - origin
-		if cue.kind == &"npc_guard":
-			var actor = cue.get("actor")
-			if actor is TownResident:
-				if not actor.alive:
-					continue
-				to = actor.point - origin
-			from = to
+		if cue.kind == &"npc_guard" and cue.has("actor"):
+			# A broken curtain must disappear before its original duration expires.
+			continue
 		if not visible.has_point(to) and not visible.has_point(from):
 			if cue.kind not in NPC_TRAVEL_EFFECTS or not from.is_finite() or not to.is_finite():
 				continue
@@ -223,12 +240,90 @@ func draw_spell_impact(point: Vector2, ability: int, fade: float) -> void:
 			draw_ice_impact(point, fade)
 		Cultivation.WATER_ATTACK:
 			draw_ripples(point, fade, 1.08)
+		_:
+			if ability >= 0 and Cultivation.ability_kind(ability) == Cultivation.AbilityType.AREA:
+				var radius: float = Cultivation.ability_definition(ability).range
+				draw_circle(point, radius, Color("8460ef", fade * 0.16))
+				draw_arc(point, radius, 0, TAU, 80, Color("ddd2ff", fade), 0.12, true)
+				for i in 36:
+					var end := point + Vector2.from_angle(i * 2.4) * sqrt((i + 1) / 36.0) * radius
+					draw_line(end, end + Vector2(0.9, -3.2) * fade, Color("b7aaff", fade * 0.74), 0.09, true)
+					draw_mote(end, Vector2.UP, Cultivation.STAR, 0.58, fade)
+			elif ability >= 0:
+				draw_branch_burst(point, ability, fade)
+
+# Embers, steel plates or paired leaves, shared by casts, guards and landings.
+func draw_mote(p: Vector2, axis: Vector2, manual: int, size: float, opacity: float) -> void:
+	var along := axis * size
+	var across := along.orthogonal() * 0.48
+	var tint: Color = TINTS[manual]
+	match manual:
+		Cultivation.FIRE:
+			draw_circle(p, size * 0.9, Color(tint, opacity * 0.32))
+			draw_colored_polygon(PackedVector2Array([p + along, p + across, p - along * 0.5, p - across]), Color(tint, opacity))
+			draw_circle(p, size * 0.32, Color("ffec94", opacity))
+		Cultivation.STEEL:
+			var plate := PackedVector2Array([p - along * 0.66 - across, p + along * 0.64 - across,
+				p + along, p + along * 0.64 + across, p - along * 0.66 + across])
+			draw_colored_polygon(plate, Color(tint.darkened(0.35), opacity))
+			draw_polyline(plate, Color("deefff", opacity), 0.045, true)
+		Cultivation.STAR, Cultivation.CRIMSON:
+			draw_circle(p, size * 0.72, Color(tint, opacity * 0.38))
+			draw_line(p - along, p + along, Color(tint, opacity), 0.085, true)
+			draw_line(p - across, p + across, Color("fff3be", opacity), 0.09, true)
+			draw_circle(p, size * 0.26, Color("fff7ec", opacity))
+		Cultivation.VINE:
+			draw_colored_polygon(PackedVector2Array([p - along, p + across, p + along, p + along * 0.35 - across]), Color(tint, opacity))
+			draw_line(p - along, p + along * 0.7, Color("eff6a2", opacity), 0.035, true)
+
+func draw_branch_burst(p: Vector2, id: int, fade: float) -> void:
+	var manual := Cultivation.ability_manual(id)
+	var passive := Cultivation.ability_kind(id) == Cultivation.AbilityType.ESCAPE
+	var radius := (1.55 if passive else 1.0) * (1.15 - fade * 0.9)
+	var tint: Color = TINTS[manual]
+	draw_circle(p, radius, Color(tint, fade * 0.28))
+	draw_arc(p, radius, 0, TAU, 28, Color(tint, fade), 0.07, true)
+	var count := 14 if passive else 8
+	for i in count:
+		var axis := Vector2.from_angle(TAU * i / count)
+		draw_mote(p + axis * radius, axis, manual, 0.18 + fade * 0.22, fade)
+		if passive and manual == Cultivation.VINE:
+			draw_line(p, p + axis * radius * 0.73, Color("ff9fb2", fade), 0.14, true)
+
+func draw_defence(feet: Vector2, combat: HeroAbilities) -> void:
+	if combat.guard_remaining > 0.0 and combat.guard_ability >= 0:
+		draw_guard(feet, combat.guard_ability, combat.guard_remaining)
+	if combat.counter_remaining > 0.0:
+		var elapsed := Cultivation.COUNTER_SECONDS - combat.counter_remaining
+		var center := feet - Vector2(0, 0.9)
+		if elapsed < 0.25:
+			draw_ice_impact(center, 1.0 - elapsed / 0.25)
+		for i in 3:
+			var axis := Vector2.from_angle(elapsed * 2.8 + TAU * i / 3)
+			var tip := center + axis * Vector2(1.0, 0.62)
+			draw_ice_shard(tip, axis.orthogonal(), 0.46, 0.095, minf(1.0, combat.counter_remaining * 4.0))
 
 func draw_guard(feet: Vector2, ability: int, remaining: float) -> void:
 	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
 	var center := feet - Vector2(0.0, 0.83)
+	if ability == Cultivation.ICE_GUARD:
+		var edge := PackedVector2Array()
+		for i in 6:
+			var axis := Vector2.from_angle(PI / 6.0 + TAU * i / 6)
+			var corner := center + axis * 1.15
+			edge.append(corner)
+			draw_ice_shard(corner + axis * 0.14, axis, 0.5, 0.105, 0.94)
+		draw_colored_polygon(edge, Color(tint, 0.17))
+		edge.append(edge[0])
+		draw_polyline(edge, Color("c6f4ff"), 0.055, true)
+		return
 	draw_circle(center, 0.97, Color(tint, 0.14), true, -1.0, true)
 	draw_arc(center, 0.97, 0.0, TAU, 28, Color(tint, 0.82), 0.065, true)
+	var manual := Cultivation.ability_manual(ability)
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+		for i in 12:
+			var axis := Vector2.from_angle(TAU * i / 12 + remaining * (0.25 if manual == Cultivation.STEEL else 1.4))
+			draw_mote(center + axis * 0.99, Vector2.UP if manual == Cultivation.FIRE else axis.orthogonal(), manual, 0.31, minf(1, remaining * 4))
 	if ability == Cultivation.WATER_DEFENCE:
 		draw_ripples(feet, 1.0 - fposmod(remaining * 1.6, 1.0), 1.1)
 
@@ -237,6 +332,30 @@ func draw_cast(feet: Vector2, target: Vector2, ability: int, preparation: float,
 		var flight := minf(ICE_FLIGHT_TIME, preparation * 0.8)
 		draw_ice_volley(feet + HeroAbilities.PROJECTILE_OFFSET, target, 1.0 - remaining / flight)
 	var progress := clampf(1.0 - remaining / preparation, 0.0, 1.0)
+	var manual := Cultivation.ability_manual(ability)
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+		if Cultivation.ability_kind(ability) == Cultivation.AbilityType.AREA:
+			var radius: float = Cultivation.ability_definition(ability).range
+			draw_arc(feet, radius, -PI / 2, TAU * progress - PI / 2, 80, Color("baa1ff", 0.8), 0.09, true)
+			for i in 12:
+				var axis := Vector2.from_angle(i * TAU / 12.0 + progress)
+				draw_mote(feet + axis * radius, axis, manual, 0.4, progress)
+		var start := feet + HeroAbilities.PROJECTILE_OFFSET
+		var tip := start
+		if Cultivation.ability_kind(ability) == Cultivation.AbilityType.ATTACK:
+			tip = start.lerp(target, smoothstep(0.32, 1.0, progress))
+			var axis := start.direction_to(target)
+			for i in 8:
+				var t := (i + 1) / 8.0
+				var trail := start.lerp(tip, t)
+				if manual == Cultivation.VINE:
+					trail += axis.orthogonal() * sin(TAU * t) * 0.55
+					draw_line(start.lerp(tip, t - 0.125) + axis.orthogonal() * sin(TAU * (t - 0.125)) * 0.55, trail, Color("539646"), 0.08, true)
+				if not axis.is_zero_approx():
+					draw_mote(trail, axis.rotated(0.6 if i % 2 else -0.6), manual, t * 0.27, t)
+		for i in 5:
+			var radial := Vector2.from_angle(TAU * i / 5 + progress * PI)
+			draw_mote(tip + radial * (0.63 - progress * 0.43), radial, manual, 0.14 + progress * 0.2, progress)
 	draw_cast_bar(feet, progress, TINTS[Cultivation.ability_manual(ability)])
 
 func draw_damage(feet: Vector2, amount: float, age: float, player: bool, qi: bool) -> void:
@@ -272,7 +391,16 @@ func draw_aim(feet: Vector2) -> void:
 func draw_teleport(departure: Vector2, arrival: Vector2, ability: int, fade: float) -> void:
 	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
 	draw_line(departure, arrival, Color(tint, fade * fade * 0.48), 0.055, true)
-	if ability == Cultivation.ICE_MOVEMENT:
+	var manual := Cultivation.ability_manual(ability)
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+		draw_branch_burst(departure, ability, fade)
+		draw_branch_burst(arrival, ability, fade)
+		var axis := departure.direction_to(arrival)
+		if not axis.is_zero_approx():
+			for i in 16:
+				var at := departure.lerp(arrival, (i + 0.5) / 16.0)
+				draw_mote(at + axis.orthogonal() * 0.32 * sin(i + fade * PI), axis, manual, 0.35, fade)
+	elif ability == Cultivation.ICE_MOVEMENT:
 		draw_ice_impact(departure, fade)
 		draw_ice_impact(arrival, fade)
 	else:

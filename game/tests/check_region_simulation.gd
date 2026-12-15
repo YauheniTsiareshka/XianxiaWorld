@@ -68,11 +68,13 @@ func _initialize() -> void:
 	combat_world.load_map(world)
 	var band_world := Sim.new()
 	band_world.load_map(world)
+	var raid_world := Sim.new()
+	raid_world.load_map(world)
 	var breakthrough_world := Sim.new()
 	breakthrough_world.load_map(world)
 	var loot_world := Sim.new()
 	loot_world.load_map(world)
-	for failure in [outdoor_combat(combat_world), bandit_ambush_and_cultivation(band_world), cultivation_inspection(), breakthrough_effects(breakthrough_world), resident_ground_loot(loot_world)]:
+	for failure in [outdoor_combat(combat_world), bandit_ambush_and_cultivation(band_world), bandit_raid_and_retreat(raid_world), cultivation_inspection(), breakthrough_effects(breakthrough_world), resident_ground_loot(loot_world)]:
 		if not failure.is_empty():
 			printerr("FAIL: ", failure)
 			quit(1)
@@ -109,8 +111,8 @@ func fox_packs(model: Sim) -> String:
 	var area := Rect2(0, 0, 100000, 100000)
 	var snapshot := model.save_state()
 	var fox_dens: Array = snapshot.region.wildlife.dens.filter(func(den: Dictionary) -> bool: return den.kind == "fox")
-	if fox_dens.size() != 2 or snapshot.region.wildlife.dens.size() != 12:
-		return "Region 17 must start with two fox dens in addition to the ten original dens."
+	if fox_dens.size() != 4 or snapshot.region.wildlife.dens.size() != 18:
+		return "Region 17 must start with four fox dens and fourteen wolf and bear dens."
 	for den: Dictionary in fox_dens:
 		var pack: Array = snapshot.region.wildlife.beasts.filter(func(beast: Dictionary) -> bool: return beast.den_id == den.id)
 		if pack.size() != 5 or pack.filter(func(beast: Dictionary) -> bool: return beast.rank == 11).size() != 1:
@@ -121,8 +123,8 @@ func fox_packs(model: Sim) -> String:
 	var legacy := snapshot.duplicate(true)
 	var old_animals: Dictionary = legacy.region.wildlife
 	old_animals.version = 1
-	old_animals.dens = old_animals.dens.filter(func(den: Dictionary) -> bool: return den.kind != "fox")
-	old_animals.beasts = old_animals.beasts.filter(func(beast: Dictionary) -> bool: return beast.kind != "fox")
+	old_animals.dens = old_animals.dens.slice(0, 10)
+	old_animals.beasts = old_animals.beasts.slice(0, 50)
 	old_animals.next_den = 10
 	old_animals.next_beast = 50
 	for den: Dictionary in old_animals.dens:
@@ -141,7 +143,7 @@ func fox_packs(model: Sim) -> String:
 		return "Old saves must load with wildlife, backpack, resident, and ground loot intact."
 	var upgraded := model.save_state()
 	if upgraded.region.wildlife.dens.size() != 12 or upgraded.region.wildlife.beasts.size() != 60 or model.wildlife.visible_beast(0).hp != 23.0:
-		return "Legacy loading must add exactly two fox dens while keeping the original animals."
+		return "Legacy loading must preserve existing packs without adding the new dens."
 	if model.beast_materials[BeastLoot.Item.CORE] != 2 or model.society.all_people[0].beast_materials[BeastLoot.Item.WOLF_FANG] != 1 or model.society.remains[0].beast_materials[BeastLoot.Item.WOLF_HIDE] != 1:
 		return "Expanding the material catalog must preserve the contents of all legacy inventories."
 	if not model.restore_state(upgraded) or model.save_state().region.wildlife != upgraded.region.wildlife:
@@ -352,6 +354,8 @@ func white_crane_arrival_traffic(model: Sim) -> String:
 
 func breakthrough_effects(model: Sim) -> String:
 	model.hero = Cultivation.new(10)
+	model.hero.manual_levels[1] = 10
+	model.hero.select_manual(1)
 	model.hero.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	model.hero.failed_attempts = 5
 	model.hero.pills[0] = 1
@@ -368,6 +372,8 @@ func breakthrough_effects(model: Sim) -> String:
 	if not model.combat_visuals.any(func(cue): return cue.kind == &"breakthrough_success" and int(cue.amount) == 1):
 		return "A successful breakthrough must flash in the color of the realm reached."
 	model.hero = Cultivation.new(20)
+	model.hero.manual_levels[2] = 20
+	model.hero.select_manual(2)
 	model.hero.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	model.hero.pills[1] = 1
 	var fixture := RandomNumberGenerator.new()
@@ -384,6 +390,9 @@ func breakthrough_effects(model: Sim) -> String:
 
 func guard_defence(model: Sim) -> String:
 	var society := model.society
+	# Both combatants must stay mortal for the immediate hit and 100 HP assertions.
+	# A random roadside manual can otherwise be picked up before the first strike.
+	society.manual_sites.books.fill(-1)
 	var gate: Vector2 = model.town.gates[1][0]
 	var lookout := society.new_traveler(gate + Vector2(1.0, 3.0))
 	var reserve := society.new_traveler(model.town.portals[1])
@@ -408,6 +417,11 @@ func guard_defence(model: Sim) -> String:
 		return "A local guard must strike a bandit near the gate without waiting to be hit."
 	if model.world_events.any(func(event: String): return event.contains("Тревога")):
 		return "A lone bandit must not call every guard away from duty."
+	for offset: Vector2 in [Vector2.LEFT, Vector2.RIGHT]:
+		var attacker := society.new_traveler(society.forest_camp(1) + offset)
+		attacker.cultivation = Cultivation.new(21)
+		society.add_person(attacker)
+		society.add_bandit(attacker, band)
 	band.raid_city = 1
 	reserve.task = &"deliver"
 	reserve.contract_city = 1
@@ -521,10 +535,10 @@ func black_crane_gate(model: Sim) -> String:
 	var raider := society.new_traveler(gate + Vector2(1.0, 4.0))
 	raider.role = "Бандит"
 	society.add_person(raider)
-	society.bands.append({"members": [raider], "camp": raider.point, "raid_city": 1,
-		"last_raid": society.now, "split_rule": 0, "name": "Проверка штурма"})
+	var raid := {"members": [raider], "camp": raider.point, "raid_city": 1,
+		"last_raid": society.now, "split_rule": 0, "name": "Проверка штурма"}
 	model.hero_point = gate + Vector2(1.0, 5.0)
-	society.act_for_bands()
+	society.act_for_raider(raider, raid, model.combat_status())
 	if not model.pending_strikes.has(raider):
 		return "Raiders must be able to start an attack on the hero outside the gate."
 	var resources := model.hero.hp + model.hero.qi
@@ -534,7 +548,7 @@ func black_crane_gate(model: Sim) -> String:
 		return "The outdoor attack during a raid must resolve normally."
 	raider.point = gate + Vector2(4.5, 1.0)
 	model.hero_point = gate + Vector2(4.5, -1.0)
-	society.act_for_bands()
+	society.act_for_raider(raider, raid, model.combat_status())
 	if model.pending_strikes.has(raider):
 		return "A raider must not start a melee attack through the closed part of the wall."
 	var recruit := society.new_traveler(model.town.portals[1] + Vector2(9.0, 5.0))
@@ -544,10 +558,11 @@ func black_crane_gate(model: Sim) -> String:
 	society.add_person(recruit)
 	var white_funds := society.treasuries[0]
 	var black_funds := society.treasuries[1]
+	var jade_funds := society.treasuries[2]
 	society.decide(recruit, 0, 12.0)
 	if not recruit.paid_guard or recruit.faction != &"Город Чёрного Журавля":
 		return "Black Crane must be able to recruit a mortal for gate duty."
-	if society.treasuries != PackedInt32Array([white_funds, black_funds - society.GUARD_WAGE]) or recruit.silver != society.GUARD_WAGE:
+	if society.treasuries != PackedInt32Array([white_funds, black_funds - society.GUARD_WAGE, jade_funds]) or recruit.silver != society.GUARD_WAGE:
 		return "A Black Crane recruit's first wage must come from the Black Crane treasury."
 	society.pay_guards(1)
 	if recruit.silver != society.GUARD_WAGE * 2 or society.treasuries[1] != black_funds - society.GUARD_WAGE * 2:
@@ -700,6 +715,44 @@ func bandit_ambush_and_cultivation(model: Sim) -> String:
 		return "Meditation at the camp must restore qi and advance the bandit's manual."
 	return ""
 
+func bandit_raid_and_retreat(model: Sim) -> String:
+	var society := model.society
+	model.elapsed = 12.5 * Sim.SECONDS_PER_DAY
+	society.now = model.elapsed
+	var camp := society.forest_camp(1)
+	var gate: Vector2 = model.town.gates[1][0]
+	var band := {"name": "Тестовый штурм", "camp": camp, "members": [], "raid_city": -1, "last_raid": 0.0, "split_rule": 0}
+	society.bands.append(band)
+	for index in 8:
+		var bandit := society.new_traveler(gate + Vector2(index % 4 - 1.5, 6.0 + index * 0.6))
+		bandit.cultivation = Cultivation.new(1)
+		society.add_person(bandit)
+		society.add_bandit(bandit, band)
+	var lord := society.office_holder(1, &"lord")
+	society.act_for_bands()
+	if band.raid_city != -1:
+		return "The Black Crane lord must deter an attack that could overcome the guards alone."
+	lord.office = &""
+	society.act_for_bands()
+	if band.raid_city != 1:
+		return "A band with a clear advantage must still be able to launch a raid."
+	var started: float = band.last_raid
+	for bandit: TownResident in band.members:
+		bandit.cultivation.qi = 0.0
+	society.act_for_bands()
+	if band.raid_city != -1 or band.last_raid != started:
+		return "Losing qi during a raid must trigger retreat without resetting its start timestamp."
+	for bandit: TownResident in band.members:
+		if bandit.task != &"raid_retreat" or bandit.path.is_empty() or bandit.path[-1].distance_to(camp) > 2.0:
+			return "The entire band must receive a route back to its camp."
+		bandit.cultivation.qi = bandit.cultivation.max_qi()
+	society.act_for_bands()
+	if band.members.any(func(bandit: TownResident) -> bool: return bandit.task != &"raid_retreat"):
+		return "A retreat must remain in effect until the band has regrouped at camp."
+	if not model.restore_state(model.save_state()) or model.society.bands[0].members[0].task != &"raid_retreat":
+		return "Reloading must preserve an interrupted raid's retreat."
+	return ""
+
 func outdoor_combat(model: Sim) -> String:
 	model.hero = Cultivation.new()
 	var opponent := model.society.new_traveler(model.hero_point + Vector2.UP)
@@ -806,6 +859,18 @@ func cultivation_inspection() -> String:
 	return ""
 
 func gate_traffic(model: Sim) -> String:
+	for gates in model.town.gates:
+		for center: Vector2 in gates:
+			for y in range(-18, 19):
+				for x in range(-12, 13):
+					var offset := Vector2(x, y)
+					var near := offset.length_squared() < Sim.Society.GATE_TRAFFIC_RADIUS ** 2
+					if center == Town.GATE:
+						near = near or (y >= 0 and y <= Sim.Society.SOUTH_GATE_APPROACH_DEPTH and absi(x) <= Sim.Society.SOUTH_GATE_APPROACH_HALF_WIDTH)
+					if center == Town.NORTH_GATE:
+						near = near or (y >= 0 and y <= 16 and absi(x) <= 8)
+					if model.society.nearby_gate(center + offset) != (center if near else Vector2.INF):
+						return "Gate index mismatch at %s" % (center + offset)
 	var gate: Vector2 = model.town.gates[0][0]
 	var passengers := model.society.living.filter(func(person): return person.task == &"arrival")
 	var crossing := {}
@@ -847,14 +912,14 @@ func gate_traffic(model: Sim) -> String:
 	var raider := model.society.new_traveler(north + Vector2(0, -6.0))
 	raider.role = "Бандит"
 	model.society.add_person(raider)
-	model.society.bands.append({"members": [raider], "camp": raider.point, "raid_city": 0,
-		"last_raid": model.society.now, "split_rule": 0, "name": "Тестовая шайка"})
-	model.society.act_for_bands()
+	var raid := {"members": [raider], "camp": raider.point, "raid_city": 0,
+		"last_raid": model.society.now, "split_rule": 0, "name": "Тестовая шайка"}
+	model.society.act_for_raider(raider, raid, model.combat_status())
 	if raider.path.is_empty():
 		return "A raider must plan an approach through the gate."
 	var committed := raider.path.duplicate()
 	model.society.move_person(raider, 0.75)
-	model.society.act_for_bands()
+	model.society.act_for_raider(raider, raid, model.combat_status())
 	if raider.path != committed:
 		return "A raid approach must hold its route across subsequent decisions."
 	var guard := model.society.living.filter(func(person): return person.paid_guard and person.role == "Стражник").front() as RefCounted
@@ -988,10 +1053,15 @@ func arena_and_events(model: Sim) -> String:
 	buyer.silver = 100
 	buyer.task = &"idle"
 	model.society.add_person(buyer)
+	var previous_events := model.world_events_revision
 	model.society.decide(buyer, 0, 8.0)
-	if buyer.cultivation == null or not model.world_events.back().contains("Начало культивации"):
+	# The new cultivator may also be hired by the watch in the same decision.
+	var purchases := model.world_events.slice(maxi(0, model.world_events.size() - (model.world_events_revision - previous_events)))
+	if buyer.cultivation == null or not purchases.any(func(event): return event.contains(buyer.person_name) and event.contains("Начало культивации")):
 		return "A resident's purchase must start cultivation and be recorded."
 	buyer.cultivation.rank = 10
+	buyer.cultivation.manual_levels[1] = 10
+	buyer.cultivation.select_manual(1)
 	buyer.cultivation.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	buyer.cultivation.failed_attempts = 5
 	buyer.breakthrough_pills[0] = 1
@@ -1167,6 +1237,8 @@ func guard_foundation_pills(model: Sim) -> String:
 	guard.paid_guard = true
 	guard.managed = true
 	guard.cultivation = Cultivation.new(10)
+	guard.cultivation.manual_levels[1] = 10
+	guard.cultivation.select_manual(1)
 	guard.cultivation.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	guard.silver = 1000
 	society.add_person(guard)
@@ -1195,6 +1267,8 @@ func guard_foundation_pills(model: Sim) -> String:
 	var white := society.living.filter(func(p): return p.person_name == "Хань Ши").front() as TownResident
 	white.managed = true
 	white.cultivation = Cultivation.new(10)
+	white.cultivation.manual_levels[1] = 10
+	white.cultivation.select_manual(1)
 	white.cultivation.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	white.silver = 999
 	shift_start = float(society.all_people.find(white) % 3) * 8.0
@@ -1262,8 +1336,8 @@ func municipal_revenue(model: Sim) -> String:
 		return "An unsuccessful purchase must leave both city treasuries unchanged."
 	model.market.buy(0, &"manual_0", 100)
 	model.market.buy(1, &"manual_0", 100)
-	if society.treasuries != PackedInt32Array([cash[0] + 15, cash[1] + 15]) \
-		or model.market.funds != PackedInt32Array([shops[0] + 85, shops[1] + 85]):
+	if society.treasuries != PackedInt32Array([cash[0] + 15, cash[1] + 15, cash[2]]) \
+		or model.market.funds != PackedInt32Array([shops[0] + 85, shops[1] + 85, shops[2]]):
 		return "Both cities must receive 15 percent of sales from the seller, at unchanged customer prices."
 	var trader := society.living.filter(func(p): return p.task == &"merchant").front() as TownResident
 	var wealth := trader.silver
@@ -1347,11 +1421,11 @@ func white_crane_recovery(model: Sim) -> String:
 	var taxes_before := society.shop_tax_total[0]
 	society.collect_business_revenue(0)
 	society.collect_business_revenue(0)
-	if resident.silver != 103 or exempt_guard.silver != 100 or paying_cultivator.silver != 88:
-		return "Daily charges must apply to civilian cultivators and exempt non-cultivators and guards."
-	if society.white_business_cash[0] + society.white_business_cash[1] != revenue_before + 11 \
-		or society.shop_tax_total[0] != taxes_before + 1:
-		return "The 15 percent tax must accrue on the fees actually collected."
+	if resident.silver != 103 or exempt_guard.silver != 100 or paying_cultivator.silver != 100:
+		return "An idle day must not generate a meal or supply bill."
+	if society.white_business_cash[0] + society.white_business_cash[1] != revenue_before \
+		or society.shop_tax_total[0] != taxes_before:
+		return "No purchases means no revenue or tax."
 	resident.silver = 17
 	resident.activity = "Идёт за мануалом к алхимику"
 	resident.path = PackedVector2Array([counter])
@@ -1374,7 +1448,7 @@ func white_crane_recovery(model: Sim) -> String:
 	market.stock[0][Market.Item.MEDICINE_FIRST + 1] = 8
 	if market.job(0).is_empty():
 		return "A full medicine shelf must still allow White Crane to replenish low herb stocks."
-	market.herb_stock[0] = PackedInt32Array([6, 6, 6, 0])
+	market.herb_stock[0] = PackedInt32Array([50, 50, 50, 0])
 	if not market.job(0).is_empty():
 		return "White Crane must stop issuing common orders when herb and medicine stocks are full."
 	society.now = 2.0 * DAY
@@ -1419,12 +1493,12 @@ func black_crane_commerce(model: Sim) -> String:
 	var goods := market.find_offer(1, &"manual_0")
 	if goods.is_empty() or goods.price != 100:
 		return "The Black Crane alchemist must sell Qi Tempering for 100 silver."
-	market.herb_stock[1][3] = 4
+	market.herb_stock[1][3] = Market.HERB_LIMIT
 	var ordinary := market.job(1)
 	if ordinary.is_empty() or ordinary.requirements[3] != 0:
 		return "A full lotus shelf must allow a common herb order without lotus."
-	if market.job_kinds(1).size() != 2 or not market.job(1, Market.Job.LOTUS).is_empty():
-		return "Black Crane needs two separately selectable herb contracts."
+	if market.job_kinds(1).size() != 4 or not market.job(1, Market.Job.LOTUS).is_empty():
+		return "Black Crane needs four separately selectable herb contracts."
 	var legacy := model.save_state()
 	legacy.market.erase("black_special_jobs")
 	legacy.market.reserved_jobs[1] = 1
@@ -1517,7 +1591,7 @@ func markets(model: Sim) -> String:
 	if not model.market_job(0) or model.market_deliver(0):
 		return "A job must reserve funds and reject an incomplete delivery."
 	model.herbs = PackedInt32Array([2, 2, 2, 0])
-	if not model.market_deliver(0) or model.silver != 350 or model.herbs != PackedInt32Array([0, 0, 0, 0]):
+	if not model.market_deliver(0) or model.silver != 42 or model.herbs != PackedInt32Array([1, 2, 2, 0]):
 		return "Delivering supplies must pay exactly once and use the accepted herbs."
 	var real_funds := model.market.funds[0]
 	model.market.funds[0] = 0
@@ -1650,7 +1724,8 @@ func settlement(model: Sim) -> String:
 		return "The lord must approve a new tavern keeper after a death."
 	model.hero_point = model.town.portals[0]
 	var hidden := Vector2i((model.town.portals[1] / Sim.FOG_CELL_SIZE).floor())
-	if model.fog_cells.has(hidden) or not model.use_portal() or not model.fog_cells.has(hidden):
+	model.silver = 100
+	if model.fog_cells.has(hidden) or not model.use_portal(model.portal_keeper_at(model.hero_point), 1) or not model.fog_cells.has(hidden):
 		return "The portal must move the hero and reveal its previously hidden destination."
 	if model.town.terrain_bonus(model.town.statues[0]) <= 0.0 or model.town.terrain_bonus(model.town.statues[0] + Vector2.UP * 16.0) != 0.0:
 		return "The statue speed bonus must stop beyond fifteen meters."
@@ -1661,12 +1736,13 @@ func wildlife_and_loot(model: Sim) -> String:
 	var bounds := Rect2(0, 0, 100000, 100000)
 	var markers := model.wildlife.markers(bounds)
 	var dens := markers.filter(func(entry: Dictionary) -> bool: return entry.type == "den")
-	if dens.size() != 12 or dens.any(func(den: Dictionary) -> bool: return den.count != 5):
-		return "Region 17 needs twelve dens of five starting animals each."
+	if dens.size() != 18 or dens.any(func(den: Dictionary) -> bool: return den.count != 5):
+		return "Region 17 needs eighteen dens of five starting animals each."
 	model.wildlife.advance(0.0, 30)
 	markers = model.wildlife.markers(bounds)
-	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 120:
-		return "Each den must gain five more individuals every thirty days."
+	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 216 \
+			or markers.any(func(entry: Dictionary) -> bool: return entry.type == "den" and entry.count != 12):
+		return "Each den must gain seven more individuals every thirty days."
 	if not markers.any(func(entry: Dictionary) -> bool: return entry.get("cultivation", "") == "Сердце зверя"):
 		return "Thirty-day-old beasts must begin cultivating without a manual."
 	var guard := society.new_traveler(dens[0].point)
@@ -1727,9 +1803,9 @@ func wildlife_and_loot(model: Sim) -> String:
 	if not model.wildlife.markers(bounds).any(func(entry: Dictionary) -> bool: return entry.get("berserk", false)):
 		return "Destroying a den must make surviving beasts berserk."
 	model.wildlife.advance(0.0, 299)
-	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 11:
+	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 17:
 		return "A destroyed den must remain absent for the whole month."
 	model.wildlife.advance(0.0, 300)
-	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 12:
+	if model.wildlife.markers(bounds).filter(func(entry: Dictionary) -> bool: return entry.type == "den").size() != 18:
 		return "A replacement den must appear after thirty days."
 	return ""

@@ -2,6 +2,8 @@ extends RefCounted
 
 const VERSION := 1
 const REGION_COUNT := 20
+const CRANE_REGION := 17
+const CRANE_NAME := "Область Журавля"
 const BIOMES := {
 	"snow": ["Снег", "#e3edf3"],
 	"highlands": ["Высокогорье", "#ada1bb"],
@@ -71,5 +73,7 @@ static func parse(source: String) -> Dictionary:
 			return {}
 		if not number(region.get("area_km2")) or region.area_km2 <= 0.0:
 			return {}
+		if id == CRANE_REGION:
+			region.name = CRANE_NAME
 		ids[id] = true
 	return raw

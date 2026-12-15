@@ -4,6 +4,8 @@ signal continue_requested
 signal new_game_requested
 
 const WorldData = preload("res://world_data.gd")
+const Traits = preload("res://spiritual_traits.gd")
+const Cultivation = preload("res://cultivation_state.gd")
 const OCEAN := Color("16282e")
 const PAPER := Color("ebdfc6")
 const MUTED := Color("b3c2b9")
@@ -13,6 +15,12 @@ var new_game_button := Button.new()
 var new_game_dialog := ConfirmationDialog.new()
 var title := Label.new()
 var save_info := Label.new()
+var creation := VBoxContainer.new()
+var root_buttons: Array[Button] = []
+var gift_buttons: Array[Button] = []
+var root_hint := Label.new()
+var gift_hint := Label.new()
+var selection := Traits.new()
 var layout := VBoxContainer.new()
 var coast := PackedVector2Array()
 var regions: Array[Dictionary] = []
@@ -35,16 +43,19 @@ func _ready() -> void:
 	layout.add_child(HSeparator.new())
 
 	style_button(continue_button, "Продолжить", Color("30574d"))
-	style_button(new_game_button, "Новая игра", Color("26383b"))
-	continue_button.pressed.connect(continue_requested.emit)
-	new_game_button.pressed.connect(request_new_game)
-	continue_button.focus_neighbor_bottom = continue_button.get_path_to(new_game_button)
-	new_game_button.focus_neighbor_top = new_game_button.get_path_to(continue_button)
-
 	save_info.add_theme_color_override("font_color", MUTED)
 	save_info.add_theme_font_size_override("font_size", 15)
 	save_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layout.add_child(save_info)
+	layout.add_child(creation)
+	creation.add_theme_constant_override("separation", 7)
+	creation.add_child(HSeparator.new())
+	build_choices("Духовный корень", Traits.ROOTS, root_buttons, root_hint)
+	build_choices("Талант", Traits.GIFTS, gift_buttons, gift_hint)
+	refresh_selection()
+	style_button(new_game_button, "Новая игра", Color("26383b"))
+	continue_button.pressed.connect(continue_requested.emit)
+	new_game_button.pressed.connect(request_new_game)
 
 	new_game_dialog.title = "Начать новую игру?"
 	new_game_dialog.dialog_text = "Новая игра заменит текущий прогресс на этой карте."
@@ -55,6 +66,57 @@ func _ready() -> void:
 	resized.connect(place_content)
 	layout.minimum_size_changed.connect(place_content)
 	place_content()
+
+func build_choices(caption: String, names: Array, buttons: Array[Button], hint: Label) -> void:
+	var heading := Label.new()
+	heading.text = caption
+	heading.add_theme_color_override("font_color", PAPER)
+	creation.add_child(heading)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	creation.add_child(row)
+	var group := ButtonGroup.new()
+	for option in names:
+		var button := Button.new()
+		button.text = option
+		button.button_group = group
+		button.toggle_mode = true
+		button.custom_minimum_size.y = 36
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for state in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
+			var selected: bool = state in ["pressed", "hover_pressed"]
+			var fill := Color("365b50") if selected else Color("203439")
+			var rim := Color("d8bb82") if selected or state == "focus" else Color("546b68")
+			if state.begins_with("hover"):
+				fill = fill.lightened(0.13)
+			var face := button_face(Color.TRANSPARENT if state == "focus" else fill, rim)
+			face.set_content_margin_all(4)
+			button.add_theme_stylebox_override(state, face)
+		button.add_theme_color_override("font_pressed_color", Color("ffe3ad"))
+		row.add_child(button)
+		buttons.append(button)
+	buttons[0].button_pressed = true
+	group.pressed.connect(func(_button: BaseButton) -> void: refresh_selection())
+	hint.add_theme_color_override("font_color", MUTED)
+	hint.add_theme_font_size_override("font_size", 14)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	creation.add_child(hint)
+
+func refresh_selection() -> void:
+	for index in root_buttons.size():
+		if root_buttons[index].button_pressed:
+			selection.root = Traits.Root.values()[index]
+	for index in gift_buttons.size():
+		if gift_buttons[index].button_pressed:
+			selection.gift = Traits.Gift.values()[index]
+	var favored := selection.root
+	root_hint.text = "+%d%% к практике «%s»" % [selection.root_bonus(favored), Cultivation.MANUALS[favored].name]
+	if selection.root == Traits.Root.WATER:
+		root_hint.text += ", +%d%% к остальным" % selection.root_bonus(0)
+	elif selection.root == Traits.Root.METAL:
+		root_hint.text += " и «Стальная кожа»"
+	gift_hint.text = selection.gift_text()
 
 func style_button(button: Button, caption: String, fill: Color) -> void:
 	button.text = caption
@@ -123,6 +185,7 @@ func show_loaded_pause() -> void:
 	continue_button.text = "Продолжить игру"
 	continue_button.disabled = false
 	new_game_button.hide()
+	creation.hide()
 	save_info.hide()
 	show()
 	place_content()

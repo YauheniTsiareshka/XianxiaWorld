@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Mountains = preload("res://mountain_sites.gd")
+const Landscape = preload("res://crane_landscape.gd")
 const Town = preload("res://region17_town.gd")
 const Terrain = preload("res://terrain_generator.gd")
 const RasterArt = preload("res://raster_art.gd")
@@ -27,6 +29,9 @@ class Landmark extends Node2D:
 		match kind:
 			&"portal": draw_portal()
 			&"crane_plaza": draw_crane_plaza()
+			&"sect_court": draw_sect_court()
+			&"crimson_court": draw_crimson_court()
+			&"herb_bed": draw_herb_bed()
 			&"arena": draw_arena()
 			&"pagoda": draw_pagoda()
 			&"boat": draw_boat()
@@ -37,6 +42,41 @@ class Landmark extends Node2D:
 
 	func line(points: Array, color: Color, width: float) -> void:
 		draw_polyline(PackedVector2Array(points), color, width, true)
+
+	func draw_herb_bed() -> void:
+		var bed := Rect2(-extent * 0.5, extent)
+		draw_rect(bed.grow(0.18), Color("9b784d"))
+		draw_rect(bed, Color("685139"))
+		for i in 5:
+			var y := (i - 2) * 0.42
+			line([Vector2(bed.position.x, y), Vector2(bed.end.x, y)], Color("866544"), 0.19)
+		for x in [-1, 1]:
+			for y in [-1, 1]:
+				draw_circle(Vector2(x, y) * extent * 0.5, 0.14, Color("c29b63"))
+		for i in 15:
+			var at := Vector2(i - 7, 1.08)
+			line([at, at + Vector2(0.06, -0.22)], accent, 0.08)
+
+	func draw_sect_court() -> void:
+		if art != null:
+			draw_texture_rect(art, Rect2(-extent * 0.5, extent), false)
+		else:
+			draw_circle(Vector2.ZERO, Town.COURT_RADIUS, accent)
+
+	func draw_crimson_court() -> void:
+		draw_circle(Vector2.ZERO, 5.2, Color("2a1c29"), true, -1, true)
+		draw_circle(Vector2.ZERO, 4.9, Color("63303b"), true, -1, true)
+		for radius in [4.93, 4.65, 3.9, 1.15]:
+			draw_arc(Vector2.ZERO, radius, 0, TAU, 96, accent, 0.065, true)
+		var star := PackedVector2Array()
+		for i in 16:
+			var axis := Vector2.from_angle(i * TAU / 16)
+			star.append(axis * (3.85 if i % 2 == 0 else 1.65))
+			draw_circle(axis * 4.28, 0.09, accent)
+		draw_colored_polygon(star, Color("ad3741"))
+		star.append(star[0])
+		draw_polyline(star, accent, 0.06, true)
+		draw_circle(Vector2.ZERO, 0.75, Color("ffc479"), true, -1, true)
 
 	func draw_portal() -> void:
 		draw_circle(Vector2.ZERO, 3.1, Color("656258ab"), true, -1.0, true)
@@ -140,6 +180,8 @@ class FieldMarkers extends Node2D:
 	var units_origin := Vector2.ZERO
 	var herbs: Array[AtlasTexture] = []
 	var body_art: AtlasTexture
+	var ruins_art: AtlasTexture
+	var sect_art: AtlasTexture
 	var beast_remains := {}
 	var den_art: AtlasTexture
 	var wildlife_sprites: WildlifeSprites
@@ -154,6 +196,8 @@ class FieldMarkers extends Node2D:
 				frame.region.size.y = floorf(frame.region.size.y * 0.54)
 			herbs.append(frame)
 		body_art = RasterArt.single_frame("res://art/fallen-person.png")
+		ruins_art = RasterArt.single_frame("res://art/road-ruins.png")
+		sect_art = RasterArt.single_frame("res://art/three-branches.png")
 		for species: String in WildlifeSprites.SPECIES:
 			beast_remains[species] = RasterArt.single_frame("res://art/fallen-%s.png" % species)
 		den_art = RasterArt.single_frame("res://art/animal-den.png")
@@ -169,7 +213,20 @@ class FieldMarkers extends Node2D:
 			match marker.type:
 				"herb": draw_herb(p, marker.kind, marker.color)
 				"loot": draw_loot(p)
-				"corpse": draw_corpse(p, marker.get("species", ""))
+				"sect":
+					if sect_art != null:
+						draw_sprite(sect_art, p, 23.0, 0.96)
+				"ruins":
+					if ruins_art != null:
+						draw_sprite(ruins_art, p, 8.5, 0.79)
+				"corpse":
+					if marker.get("disciple", false) and marker.lootable:
+						var seal := p + Vector2(1.18, -0.5)
+						draw_circle(seal, 0.52, Color(GOLD, 0.24))
+						draw_colored_polygon(PackedVector2Array([seal + Vector2.UP * 0.39, seal + Vector2.RIGHT * 0.21,
+							seal + Vector2.DOWN * 0.39, seal + Vector2.LEFT * 0.21]), Color("ffdf80"))
+						draw_circle(seal, 0.09, Color.WHITE)
+					draw_corpse(p, marker.get("species", ""))
 				"wolf", "bear", "fox":
 					if wildlife_sprites == null or not wildlife_sprites.frames.has(marker.type):
 						draw_animal(p, marker.type, marker.berserk)
@@ -240,71 +297,107 @@ class FieldMarkers extends Node2D:
 			p + Vector2(0.05, -0.84), p + Vector2(0.63, -0.56), p + Vector2(0.73, 0)]), SHADE)
 
 class Ridge extends Node2D:
-	const SHADED_STONE := Color("394b4f")
-	const LIT_STONE := Color("6b7772")
-	const BEDROCK := Color("4a5353")
-	const TALUS := Color("75786a")
-	const SEAM := Color("a5ab99")
-
-	var profile: Array
-	var outline: PackedVector2Array
-	var crest: PackedVector2Array
+	const SHEET := "res://art/crane-ridges.png"
+	static var atlas: Array[AtlasTexture] = []
+	var art: Array[AtlasTexture]
 	var bounds: Rect2
+	var outline := PackedVector2Array()
+	var crest := PackedVector2Array()
+	var north := false
 
 	func _init(formation: Dictionary, origin: Vector2) -> void:
-		profile = formation.profile
-		outline = formation.outline
-		crest = formation.crest
+		if atlas.is_empty():
+			var sheet := RasterArt.read_png(SHEET)
+			if sheet != null:
+				# The clear gutter runs slightly below the middle of the sheet.
+				atlas = RasterArt.cut_sheet(sheet, 2, [0, 664, sheet.get_height()])
+		art = atlas
 		bounds = formation.bounds
+		north = formation.name == Town.RIDGE_NAMES[1]
+		for point in formation.outline:
+			outline.append(point - bounds.position)
+		for point in formation.crest:
+			crest.append(point - bounds.position)
 		position = bounds.position - origin
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		name = "MountainRidge"
 
-	func local_points(points: PackedVector2Array) -> PackedVector2Array:
-		var shifted := PackedVector2Array()
-		for point in points:
-			shifted.append(point - bounds.position)
-		return shifted
-
 	func _draw() -> void:
-		var polygon := local_points(outline)
-		draw_colored_polygon(polygon, BEDROCK)
-		for index in range(profile.size() - 1):
-			var upper: Array = profile[index]
-			var lower: Array = profile[index + 1]
-			for slope in [0, 2]:
-				var light := LIT_STONE if slope == 0 else SHADED_STONE
-				var face_tone := light.lerp(TALUS, float((index * 7 + slope) % 4) * 0.065)
-				draw_face(upper[1], upper[slope], lower[1], face_tone)
-				draw_face(upper[slope], lower[slope], lower[1], face_tone.darkened(0.13))
-				for seam in [0.25, 0.52, 0.79]:
-					var a: Vector2 = upper[1].lerp(upper[slope], seam)
-					var b: Vector2 = lower[1].lerp(lower[slope], seam + 0.04)
-					var center := a.lerp(b, 0.53)
-					draw_polyline(local_points(PackedVector2Array([a, center + Vector2(0.75, -0.32), b])),
-						face_tone.lightened(0.12), 0.25, true)
-		draw_gravel()
-		var ridge_line := local_points(crest)
-		draw_polyline(ridge_line, SHADED_STONE, 0.60, true)
-		draw_polyline(ridge_line, SEAM, 0.21, true)
-		polygon.append(polygon[0])
-		draw_polyline(polygon, Color("313d3b"), 0.24, true)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(bounds.position)
+		var edge := outline.duplicate()
+		edge.append(outline[0])
+		draw_colored_polygon(outline, Color("364339"))
+		if art.is_empty():
+			return
+		var faces := []
+		draw_foothills(rng)
+		for i in range(crest.size() - 1):
+			var a := crest[i]
+			var b := crest[i + 1]
+			var mass := rng.randf_range(24.0, 32.0) if north else rng.randf_range(19.0, 24.0)
+			for t in [0.30, 0.87]:
+				var peak := a.lerp(b, t)
+				var scale_factor := clampf(minf(peak.y, bounds.size.y - peak.y) / 22.0, 0.22, 1.0)
+				var width := mass * scale_factor
+				var foot := peak + Vector2(-width * 0.10, width * 0.46)
+				var h := width * rng.randf_range(1.0, 1.32)
+				faces.append([foot, Vector2(width * 1.26, h), rng.randi_range(0, 1), 1.0])
+		for i in outline.size():
+			var a := edge[i]
+			var b := edge[i + 1]
+			var inward := (b - a).normalized().orthogonal()
+			if not Geometry2D.is_point_in_polygon(a.lerp(b, 0.5) + inward, outline):
+				inward = -inward
+			var distance := a.distance_to(b)
+			var cursor := rng.randf_range(0, 1.0)
+			while cursor < distance:
+				var point := a.lerp(b, cursor / distance)
+				var foot := point + inward * rng.randf_range(0.7, 1.5)
+				var width := rng.randf_range(8.0, 16.0) * clampf(minf(point.y, bounds.size.y - point.y) / 13.0, 0.25, 1.0)
+				var face := 2 if rng.randf() < (0.18 if north else 0.48) else rng.randi_range(0, 1)
+				var height := width * rng.randf_range(0.70, 1.18)
+				var base := foot + inward * width * 0.43 + Vector2.DOWN * height * 0.26
+				faces.append([base, Vector2(width, height), face, rng.randf_range(0.76, 1.0)])
+				cursor += width * 0.53
+			cursor = 0.0
+			while cursor < distance:
+				var point := a.lerp(b, cursor / distance)
+				var width := rng.randf_range(2.5, 6.5)
+				var foot := point + inward * width * 0.27 + Vector2.DOWN * width * 0.28
+				faces.append([foot, Vector2(width, width * rng.randf_range(0.43, 0.74)), 3, rng.randf_range(0.68, 0.90)])
+				if rng.randf() < 0.74:
+					var cluster := point - inward * rng.randf_range(0.1, 0.72)
+					faces.append([cluster, Vector2(1.0, 0.63) * rng.randf_range(0.48, 1.72), 3, 0.79])
+				cursor += width * rng.randf_range(0.36, 0.60)
+		faces.sort_custom(func(a, b): return a[0].y < b[0].y)
+		for face in faces:
+			var size: Vector2 = face[1]
+			var foot: Vector2 = face[0]
+			var box := Rect2(foot - size * Vector2(0.5, 0.91), size)
+			var tint := Color("c9dded") if north else Color("fff7dc")
+			if rng.randf() < 0.36:
+				box.size.x = -size.x
+			if face[2] == 3:
+				var shadow := Rect2(box.position + size * Vector2(0.07, 0.09), box.size)
+				draw_texture_rect(art[3], shadow, false, Color("0d192380"))
+			draw_texture_rect(art[face[2]], box, false, tint.darkened(1.0 - face[3]))
 
-	func draw_face(a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
-		if absf((b - a).cross(c - a)) > 0.01:
-			draw_colored_polygon(local_points(PackedVector2Array([a, b, c])), color)
-
-	func draw_gravel() -> void:
-		var random := RandomNumberGenerator.new()
-		random.seed = hash(bounds.position)
-		for y in range(1, int(bounds.size.y), 2):
-			for x in range(1, int(bounds.size.x), 2):
-				var point := Vector2(x, y) + Vector2(random.randf_range(-0.9, 0.9), random.randf_range(-0.9, 0.9))
-				if not Geometry2D.is_point_in_polygon(point + bounds.position, outline):
+	# Small, darker formations in the hollows between the main summits.
+	func draw_foothills(rng: RandomNumberGenerator) -> void:
+		for y in range(3, ceili(bounds.size.y), 4):
+			for x in range(2, ceili(bounds.size.x), 5):
+				var center := Vector2(x, y) + Vector2(rng.randf_range(-1, 1), rng.randf_range(-1, 1))
+				if not Geometry2D.is_point_in_polygon(center, outline):
 					continue
-				var size := random.randf_range(0.12, 0.29)
-				var stroke := Vector2(size * random.randf_range(1.0, 2.8), size * -0.22)
-				var color := SEAM if random.randf() < 0.25 else SHADED_STONE.darkened(0.24)
-				draw_line(point - stroke, point + stroke, Color(color, 0.36), size * 0.38, true)
+				var radius := 8.0
+				for i in outline.size():
+					var closest := Geometry2D.get_closest_point_to_segment(center, outline[i - 1], outline[i])
+					radius = minf(radius, center.distance_to(closest))
+				var extent := Vector2(2.15, 1.85) * maxf(1.6, radius)
+				var stone := rng.randi_range(1, 3)
+				var tone := Color("778595") if north else Color("8a9380")
+				draw_texture_rect(art[stone], Rect2(center - extent * 0.5, extent), false, tone)
 
 
 class SurveyMap extends Control:
@@ -326,6 +419,8 @@ class SurveyMap extends Control:
 	var units_origin := Vector2.ZERO
 	var map_scale := 1.0
 	var close := Button.new()
+	var zoom := Button.new()
+	var local_view := false
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
@@ -333,12 +428,25 @@ class SurveyMap extends Control:
 		close.focus_mode = Control.FOCUS_NONE
 		close.pressed.connect(hide)
 		add_child(close)
+		zoom.name = "LocalMap"
+		zoom.focus_mode = Control.FOCUS_NONE
+		zoom.pressed.connect(toggle_zoom)
+		add_child(zoom)
 		resized.connect(fit)
+
+	func toggle_zoom() -> void:
+		local_view = not local_view
+		fit()
 
 	func fit() -> void:
 		var close_size := close.get_minimum_size()
 		close.position = Vector2(size.x - close_size.x - 16, 13)
+		zoom.text = "Вся область" if local_view else "Приблизить"
+		zoom.reset_size()
+		zoom.position = Vector2(close.position.x - zoom.size.x - 10, 13)
 		chart = Rect2(16, 56, size.x - 32, size.y - 113)
+		if local_view:
+			chart.size.x -= 218
 		queue_redraw()
 
 	func set_view(generator: Terrain, region_town: Town, revealed: Dictionary, point: Vector2) -> void:
@@ -354,18 +462,97 @@ class SurveyMap extends Control:
 	func surveyed(point: Vector2) -> bool:
 		return cells.has(Vector2i((point / CELL_SIZE).floor()))
 
+	func local_landmarks() -> Dictionary:
+		var places := {}
+		if town == null:
+			return places
+		var nearby := Rect2(hero - Vector2.ONE * 70, Vector2.ONE * 140)
+		for i in Mountains.DOORS.size():
+			var door: Vector2 = Mountains.DOORS[i]
+			var spring: Vector2 = Mountains.FALLS[i]
+			if surveyed(door) and nearby.has_point(door):
+				places[Mountains.NAMES[i]] = door
+			if surveyed(spring) and nearby.has_point(spring):
+				places["Водопад"] = spring
+		if surveyed(Town.RUINS) and nearby.has_point(Town.RUINS):
+			places["Руины"] = Town.RUINS
+		if surveyed(Town.SECT_GATE) and nearby.has_point(Town.SECT_GATE):
+			places[Town.SECT_NAME] = Town.SECT_GATE
+		if surveyed(Town.CRIMSON_COURT) and nearby.has_point(Town.CRIMSON_COURT):
+			places[Town.CRIMSON_NAME] = Town.CRIMSON_COURT
+		if surveyed(Town.VILLAGE) and nearby.has_point(Town.VILLAGE):
+			places[Town.VILLAGE_NAME] = Town.VILLAGE
+		for site in Landscape.SITES:
+			if nearby.has_point(site.point) and surveyed(site.point):
+				places[site.name] = site.point
+		for building in town.buildings:
+			var point: Vector2 = building.foot
+			if surveyed(point) and nearby.has_point(point):
+				places[building.name] = point
+		for city in town.portals.size():
+			var sites := {"Портал": town.portals[city], "Арена": town.arenas[city].get_center(), "Площадь журавля": town.statues[city]}
+			for label in sites:
+				var point: Vector2 = sites[label]
+				if surveyed(point) and nearby.has_point(point):
+					places[label] = point
+		return places
+
+	func marker_position(anchor: Vector2, occupied: PackedVector2Array) -> Vector2:
+		for ring in range(3):
+			for i in maxi(1, ring * 8):
+				var angle := TAU * i / maxi(1, ring * 8)
+				var candidate := anchor + Vector2.UP.rotated(angle) * (22 * ring)
+				if not chart.grow(-10).has_point(candidate):
+					continue
+				var free := true
+				for other in occupied:
+					if candidate.distance_squared_to(other) < 21 * 21:
+						free = false
+						break
+				if free:
+					return candidate
+		return anchor
+
+	func draw_local_landmarks(font: Font) -> void:
+		var places := local_landmarks()
+		var origin := Vector2(chart.end.x + 14, chart.position.y + 20)
+		draw_string(font, origin, "Окрестности", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, GOLD)
+		if places.is_empty():
+			draw_string(font, origin + Vector2(0, 27), "Места ещё не открыты", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
+		var index := 0
+		var row := minf(26, (chart.size.y - 48) / maxi(1, places.size()))
+		var occupied := PackedVector2Array([map_point(hero)])
+		for label in places:
+			index += 1
+			var anchor := map_point(places[label])
+			var point := marker_position(anchor, occupied)
+			occupied.append(point)
+			var marker := str(index)
+			if point != anchor:
+				draw_line(anchor, point, GOLD, 1.5, true)
+			draw_circle(point, 10, FOG, true, -1, true)
+			draw_circle(point, 8, GOLD, true, -1, true)
+			draw_string(font, point + Vector2(-9, 4), marker, HORIZONTAL_ALIGNMENT_CENTER, 18, 12, FOG)
+			var line := origin + Vector2(0, row * index)
+			draw_string(font, line, marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, GOLD)
+			draw_string(font, line + Vector2(23, 0), label, HORIZONTAL_ALIGNMENT_LEFT, 185, 13, INK)
+		draw_string(font, Vector2(origin.x, chart.end.y - 4), "%.3f / %.3f км" % [hero.x / 1000, hero.y / 1000], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, PLAYER)
+
 	func _draw() -> void:
 		if terrain == null or not chart.has_area():
 			return
 		var font := ThemeDB.fallback_font
 		draw_rect(Rect2(Vector2.ZERO, size), PAPER)
 		draw_rect(Rect2(Vector2.ZERO, size).grow(-0.5), EDGE, false)
-		draw_string(font, Vector2(16, 34), "Карта местности", HORIZONTAL_ALIGNMENT_LEFT, -1, 23, INK)
+		draw_string(font, Vector2(16, 34), Town.REGION_NAME if town != null else "Карта местности", HORIZONTAL_ALIGNMENT_LEFT, -1, 23, INK)
 		draw_rect(chart, FOG)
 		var explored := Rect2(hero, Vector2.ZERO)
 		if town != null:
-			explored = explored.expand(town.portals[0]).expand(town.portals[1])
+			for portal in town.portals:
+				explored = explored.expand(portal)
 		var survey_bounds := explored.grow(180)
+		if local_view:
+			survey_bounds = Rect2(hero - Vector2.ONE * 76, Vector2.ONE * 152)
 		units_origin = survey_bounds.get_center()
 		map_scale = minf(chart.size.x / survey_bounds.size.x, chart.size.y / survey_bounds.size.y)
 		for offset in range(32, int(chart.size.x), 32):
@@ -389,7 +576,10 @@ class SurveyMap extends Control:
 					draw_ridges_in_cell(tile)
 		if town != null:
 			draw_town_routes()
-			draw_discovered_towns(font)
+			if local_view:
+				draw_local_landmarks(font)
+			else:
+				draw_discovered_towns(font)
 		var player := map_point(hero)
 		draw_circle(player, 8, FOG, true, -1.0, true)
 		draw_circle(player, 5, PLAYER, true, -1.0, true)
@@ -404,10 +594,19 @@ class SurveyMap extends Control:
 		draw_rect(Rect2(263, size.y - 36, 11, 11), RIDGE_ROCK)
 		draw_line(Vector2(265, size.y - 27), Vector2(272, size.y - 34), RIDGE_CREST)
 		draw_string(font, Vector2(282, size.y - 26), "Хребет", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
-		var scale_gap := 200.0 * map_scale
+		var scale_meters := 20 if local_view else 200
+		var scale_gap := scale_meters * map_scale
 		var legend_right := Vector2(size.x - 17, size.y - 31)
+		if not local_view and legend_right.x - scale_gap > 555:
+			draw_mountain_symbol(Vector2(358, size.y - 31), true)
+			draw_string(font, Vector2(370, size.y - 26), "Пещера", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
+			draw_mountain_symbol(Vector2(453, size.y - 31), false)
+			draw_string(font, Vector2(465, size.y - 26), "Водопад", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
+		if not local_view and legend_right.x - scale_gap > 660:
+			draw_landmark_symbol(Vector2(557, size.y - 31))
+			draw_string(font, Vector2(569, size.y - 26), "Ориентир", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 		draw_line(legend_right - Vector2(scale_gap, 0), legend_right, GOLD, 2)
-		draw_string(font, legend_right - Vector2(scale_gap, 6), "200 м", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, INK)
+		draw_string(font, legend_right - Vector2(scale_gap, 6), "%d м" % scale_meters, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, INK)
 
 	func draw_ridges_in_cell(tile: Rect2) -> void:
 		var cell := Rect2(units_origin + (tile.position - chart.get_center()) / map_scale, tile.size / map_scale)
@@ -419,6 +618,16 @@ class SurveyMap extends Control:
 				continue
 			for piece in Geometry2D.intersect_polygons(ridge.outline, corners):
 				draw_colored_polygon(map_points(piece), RIDGE_ROCK)
+			# Nested contours follow the actual two slopes and stop at the fog boundary.
+			for level in [0.64, 0.30]:
+				var band := PackedVector2Array()
+				var rows: Array = ridge.profile
+				for row in rows:
+					band.append(row[1].lerp(row[0], level))
+				for i in range(rows.size() - 2, 0, -1):
+					band.append(rows[i][1].lerp(rows[i][2], level))
+				for piece in Geometry2D.intersect_polygons(band, corners):
+					draw_colored_polygon(map_points(piece), Color("697883") if level > 0.5 else Color("84939a"))
 			for piece in Geometry2D.intersect_polyline_with_polygon(ridge.crest, corners):
 				draw_polyline(map_points(piece), RIDGE_CREST, 1.0, true)
 
@@ -449,7 +658,54 @@ class SurveyMap extends Control:
 					if surveyed(a) and surveyed(b) and chart.has_point(map_point(a)) and chart.has_point(map_point(b)):
 						draw_line(map_point(a), map_point(b), GOLD, 1.15, true)
 
+	func draw_mountain_symbol(mark: Vector2, entrance: bool) -> void:
+		draw_circle(mark, 4.0, FOG)
+		if entrance:
+			draw_arc(mark + Vector2.DOWN, 3.0, PI, TAU, 9, GOLD, 2.0, true)
+		else:
+			draw_circle(mark, 2.6, Color("7ce3f2"))
+
+	func draw_landmark_symbol(p: Vector2) -> void:
+		var diamond := PackedVector2Array([p + Vector2.UP * 5, p + Vector2.RIGHT * 4,
+			p + Vector2.DOWN * 5, p + Vector2.LEFT * 4, p + Vector2.UP * 5])
+		draw_polyline(diamond, FOG, 3.0, true)
+		draw_colored_polygon(diamond.slice(0, 4), GOLD)
+		draw_circle(p, 1.5, FOG)
+
+	func _get_tooltip(at_position: Vector2) -> String:
+		if not local_view and town != null:
+			for site in Landscape.SITES:
+				var mark := map_point(site.point)
+				if surveyed(site.point) and chart.grow(-6).has_point(mark) and at_position.distance_to(mark) <= 7:
+					return site.name
+		return ""
+
 	func draw_discovered_towns(font: Font) -> void:
+		for site in Landscape.SITES:
+			var mark := map_point(site.point)
+			if surveyed(site.point) and chart.grow(-6).has_point(mark):
+				draw_landmark_symbol(mark)
+		for point: Vector2 in Mountains.DOORS + Mountains.FALLS:
+			var mark := map_point(point)
+			if not surveyed(point) or not chart.has_point(mark):
+				continue
+			draw_mountain_symbol(mark, point in Mountains.DOORS)
+		for place: Vector2 in [Town.RUINS, Town.SECT_GATE, Town.CRIMSON_COURT, Town.VILLAGE]:
+			var spot := map_point(place)
+			if not surveyed(place) or not chart.has_point(spot):
+				continue
+			var title := "Руины" if place == Town.RUINS else Town.SECT_NAME
+			if place == Town.CRIMSON_COURT:
+				title = Town.CRIMSON_NAME
+			elif place == Town.VILLAGE:
+				title = Town.VILLAGE_NAME
+			var width := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+			var offset := 19.0 if place == Town.RUINS else -10.0
+			var at := Vector2(clampf(spot.x - width * 0.5, chart.position.x, chart.end.x - width), clampf(spot.y + offset, chart.position.y + 14, chart.end.y - 2))
+			var color := GOLD if place == Town.RUINS else Color("87ceb3")
+			draw_circle(spot, 3.5, Color("ff7082") if place == Town.CRIMSON_COURT else color)
+			draw_string_outline(font, at, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, FOG)
+			draw_string(font, at, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK)
 		for city in town.city_areas.size():
 			var point := town.portals[city]
 			if not surveyed(point) or not chart.has_point(map_point(point)):

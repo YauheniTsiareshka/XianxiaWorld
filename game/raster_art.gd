@@ -45,8 +45,8 @@ static func single_frame(path: String) -> AtlasTexture:
 static func herb_frame(kind: int) -> AtlasTexture:
 	return single_frame(HERB_SPRITES[kind])
 
-static func grid_frames(path: String, columns: int, row_count: int, crop := true) -> Array[AtlasTexture]:
-	var key := [path, columns, row_count, crop]
+static func grid_frames(path: String, columns: int, row_count: int, crop := true, inset_x := 0) -> Array[AtlasTexture]:
+	var key := [path, columns, row_count, crop, inset_x]
 	if sprite_sheets.has(key):
 		return sprite_sheets[key]
 	var image := read_png(path)
@@ -55,12 +55,12 @@ static func grid_frames(path: String, columns: int, row_count: int, crop := true
 	var rows: Array[int] = []
 	for row in range(row_count + 1):
 		rows.append(roundi(float(row) * image.get_height() / row_count))
-	var frames := cut_sheet(image, columns, rows, crop)
+	var frames := cut_sheet(image, columns, rows, crop, inset_x)
 	if not frames.is_empty():
 		sprite_sheets[key] = frames
 	return frames
 
-static func cut_sheet(image: Image, columns: int, rows: Array[int], crop := true) -> Array[AtlasTexture]:
+static func cut_sheet(image: Image, columns: int, rows: Array[int], crop := true, inset_x := 0) -> Array[AtlasTexture]:
 	image.convert(Image.FORMAT_RGBA8)
 	var rgba := image.get_data()
 	var width := image.get_width()
@@ -70,7 +70,7 @@ static func cut_sheet(image: Image, columns: int, rows: Array[int], crop := true
 		for column in columns:
 			var left := roundi(float(column) * width / columns)
 			var right := roundi(float(column + 1) * width / columns)
-			var cell := Rect2i(left, rows[row], right - left, rows[row + 1] - rows[row])
+			var cell := Rect2i(left + inset_x, rows[row], right - left - 2 * inset_x, rows[row + 1] - rows[row])
 			var bounds := visible_bounds(rgba, width, cell) if crop else cell
 			if not bounds.has_area() or (crop and bounds == cell):
 				return []

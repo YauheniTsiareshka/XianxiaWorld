@@ -51,6 +51,8 @@ static func generate(seed_value: int) -> Dictionary:
 			unassigned.erase(nearest)
 	for index in regions.size():
 		regions[index]["id"] = index + 1
+		if index + 1 == WorldData.CRANE_REGION:
+			regions[index]["name"] = WorldData.CRANE_NAME
 	return {
 		"version": WorldData.VERSION, "seed": str(seed_value), "size_km": [100, 100],
 		"coast": WorldData.encode_points(coast), "regions": regions,

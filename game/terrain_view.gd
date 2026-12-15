@@ -6,11 +6,13 @@ const Terrain = preload("res://terrain_generator.gd")
 const Tiles = preload("res://terrain_tiles.gd")
 const RasterArt = preload("res://raster_art.gd")
 const CoastalTown = preload("res://region17_town.gd")
+const Landscape = preload("res://crane_landscape.gd")
 const RegionOverlay = preload("res://region17_overlay.gd")
 const WildlifeSprites = preload("res://wildlife_sprites.gd")
 const Wildlife = preload("res://region_wildlife.gd")
 const BuildingInterior = preload("res://building_interior.gd")
 const TownResident = preload("res://town_resident.gd")
+const Sect = preload("res://three_branches.gd")
 const TownConversation = preload("res://town_conversation.gd")
 const TownWall = preload("res://town_wall.gd")
 const WorldSimulation = preload("res://world_simulation.gd")
@@ -27,11 +29,7 @@ const WindowLayout = preload("res://window_layout.gd")
 const ShoreShader = preload("res://shore_transitions.gdshader")
 const LightProp = preload("res://light_prop.gd")
 const CampfireFlame = preload("res://campfire_flame.gdshader")
-const LAND_TRANSITION_CHANNELS := {
-	Terrain.Ground.BEACH: 0,
-	Terrain.Ground.PLAINS: 1,
-	Terrain.Ground.TROPICS: 2,
-}
+const TerrainWindow = preload("res://terrain_window.gd")
 const GAME_TILE_PIXELS := 40.0
 const HERO_HEIGHT_METERS := 1.8
 const LOTUS_HEIGHT_METERS := 1.12
@@ -59,7 +57,7 @@ const DAYLIGHT := [
 	[21.0, NIGHT_LIGHT],
 	[24.0, NIGHT_LIGHT],
 ]
-const TALK_RANGE := 2.4
+const TALK_RANGE := WorldSimulation.TALK_RANGE
 const RESIDENT_POSES := {
 	0: "res://art/region17-dockworker-walk.png",
 	1: "res://art/region17-townswoman-walk.png",
@@ -74,7 +72,8 @@ var simulation := WorldSimulation.new()
 var window_layout: WindowLayout
 var center := Vector2.ZERO
 var tile_pixels := GAME_TILE_PIXELS
-var chunks := {}
+var terrain_window := TerrainWindow.new()
+var chunks := terrain_window.chunks
 var loaded_cells := 0
 var area := Control.new()
 var ground := TileMapLayer.new()
@@ -93,12 +92,21 @@ var campfires: Dictionary[Vector2, LightProp] = {}
 var campfire_art: AtlasTexture
 var campfire_material := ShaderMaterial.new()
 var building_sprites: Array[Node2D] = []
+var portal_sprites: Array[Sprite2D] = []
+const MountainView = preload("res://mountain_view.gd")
+const Mountains = preload("res://mountain_sites.gd")
+var mountain_view := MountainView.new()
+var cave_actors := Node2D.new()
 var terrain_landmarks := Node2D.new()
 var field_markers := RegionOverlay.FieldMarkers.new()
 var wildlife_sprites := WildlifeSprites.new()
 var survey_map := RegionOverlay.SurveyMap.new()
+var minimap := preload("res://region_minimap.gd").new()
 var map_button := Button.new()
 var tree_art: Array[AtlasTexture] = []
+var landscape: Landscape
+var faded_props: Array[Sprite2D] = []
+var court_props: Array[Sprite2D] = []
 var tree_chunks := {}
 var visible_tree_chunks := {}
 var tree_window := Rect2i()
@@ -114,6 +122,7 @@ var lotus_poses: Array[AtlasTexture] = []
 var common_lotus_poses: Array[AtlasTexture] = []
 var meditation_marks := {}
 var nearby_resident: TownResident
+var companion_label := Label.new()
 var conversation := TownConversation.new()
 var character_panel := CharacterPanel.new()
 var dock := HudDock.new()
@@ -133,6 +142,8 @@ var hero := Sprite2D.new()
 var facing_button := Button.new()
 var hero_position := Vector2.ZERO
 var frames: Array[AtlasTexture] = []
+var disciple_frames: Array[AtlasTexture] = []
+var topknot_frames: Array[AtlasTexture] = []
 var facing := 0
 var walk_frames: Array[AtlasTexture] = []
 var walk_heights := PackedFloat32Array()
@@ -187,6 +198,7 @@ func _ready() -> void:
 	cutaway.hide()
 	terrain_landmarks.name = "TerrainLandmarks"
 	area.add_child(terrain_landmarks)
+	area.add_child(mountain_view)
 	area.add_child(cutaway)
 	hero.name = "Hero"
 	hero.light_mask = LightProp.WORLD_LIGHT_MASK
@@ -198,24 +210,42 @@ func _ready() -> void:
 	scenery.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	scenery.y_sort_enabled = true
 	area.add_child(scenery)
+	cave_actors.y_sort_enabled = true
+	area.add_child(cave_actors)
 	scenery.add_child(hero)
 	scenery.add_child(wildlife_sprites)
 	field_markers.name = "RegionMarkers"
 	field_markers.light_mask = LightProp.WORLD_LIGHT_MASK
 	field_markers.wildlife_sprites = wildlife_sprites
 	area.add_child(field_markers)
+	area.move_child(field_markers, scenery.get_index())
 	ability_effects.simulation = simulation
 	ability_effects.visible_residents = visible_residents
 	area.add_child(ability_effects)
 	area.add_child(town_signs)
+	companion_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	companion_label.add_theme_color_override("font_color", Color("ffe4a8"))
+	companion_label.add_theme_color_override("font_outline_color", Color("192328"))
+	companion_label.add_theme_constant_override("outline_size", 5)
+	companion_label.add_theme_font_size_override("font_size", 15)
+	area.add_child(companion_label)
+	minimap.name = "Minimap"
+	minimap.hide()
+	minimap.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			minimap.accept_event()
+			toggle_survey_map())
+	add_child(minimap)
 	var layout := window_layout if window_layout != null else WindowLayout.new()
 	hero_status = HeroStatus.new(layout)
 	add_child(hero_status)
+	conversation.simulation = simulation
 	add_child(conversation)
 	conversation.visibility_changed.connect(queue_redraw)
-	conversation.visibility_changed.connect(sync_dock)
+	conversation.visibility_changed.connect(refresh_character)
 	conversation.supplies_requested.connect(open_supplies)
 	conversation.hunt_trade_requested.connect(open_hunt_trade)
+	conversation.portal_used.connect(arrive_by_portal)
 	character_panel.simulation = simulation
 	character_panel.layout_preferences = layout
 	add_child(character_panel)
@@ -269,6 +299,8 @@ func show_location(world: Dictionary, point: Vector2, title: String, preview_her
 		if town != null:
 			caption = "Побережье Белого Журавля"
 		frames = RasterArt.hero_frames()
+		disciple_frames = RasterArt.grid_frames("res://art/sect-disciple.png", 4, 4, true, 42)
+		topknot_frames = RasterArt.grid_frames("res://art/sect-topknot.png", 4, 4, true, 42)
 		if not frames.is_empty():
 			character_panel.scroll.portrait.texture = frames.front()
 			hero_status.set_portrait(frames.front())
@@ -285,7 +317,7 @@ func show_location(world: Dictionary, point: Vector2, title: String, preview_her
 		dock.visible = hero.visible
 		ability_bar.visible = hero.visible
 		hero_status.visible = hero.visible
-		hero_status.refresh(simulation.hero)
+		refresh_hero_status()
 		hero_status.fit_to_workspace()
 	map_button.visible = hero.visible and town != null
 	chunks.clear()
@@ -321,7 +353,12 @@ func load_town() -> void:
 	sync_campfires([])
 	for coordinate: Vector2i in visible_tree_chunks.keys():
 		remove_tree_chunk(coordinate)
-	tree_chunks.clear()
+	tree_chunks = {}
+	minimap.tiles.clear()
+	minimap.hide()
+	landscape = null
+	faded_props.clear()
+	court_props.clear()
 	tree_window = Rect2i()
 	for sign in town_signs.get_children():
 		town_signs.remove_child(sign)
@@ -334,6 +371,7 @@ func load_town() -> void:
 	conversation.dismiss()
 	character_panel.close_all()
 	building_sprites.clear()
+	portal_sprites.clear()
 	open_building = -1
 	cutaway.hide()
 	cutaway.texture = null
@@ -364,7 +402,11 @@ func load_town() -> void:
 		else:
 			var art := city_art[room_type - 2] if room_type >= 2 else building_art[room_type]
 			var sprite := add_town_prop(art, building.foot, building.width, &"town_buildings")
-			if index >= CoastalTown.BLACK_TAVERN:
+			if CoastalTown.VILLAGE_BOUNDS.has_point(building.foot):
+				sprite.modulate = Color("ead6a9")
+			elif index >= CoastalTown.JADE_TAVERN:
+				sprite.modulate = Color("a6dfc7")
+			elif index >= CoastalTown.BLACK_TAVERN:
 				sprite.modulate = Color("c9b9a2")
 			building_sprites.append(sprite)
 		if index >= CoastalTown.TAVERN:
@@ -378,7 +420,7 @@ func load_town() -> void:
 	for city in town.gates.size():
 		var accent: Color = CoastalTown.CITY_COLORS[city]
 		if lantern_art != null:
-			for point: Vector2 in CoastalTown.STREET_LANTERNS[city]:
+			for point: Vector2 in town.lanterns[city]:
 				var lantern := LightProp.new(lantern_art, 2.55, Vector2(0.15, -1.6), LANTERN_RADIUS, Color("ffd2a0"))
 				lantern.position = point - scenery_origin
 				lantern.add_to_group(&"street_lanterns")
@@ -393,17 +435,22 @@ func load_town() -> void:
 			plaza.seats.append(town.cultivation_seat(city, seat) - town.statues[city])
 		if not crane_art.is_empty():
 			var statue := add_town_prop(crane_art[0], town.statues[city] + Vector2(0, 0.58), 3.25, &"crane_statues")
-			statue.modulate = Color.WHITE if city == 0 else Color("969586")
+			statue.modulate = [Color.WHITE, Color("969586"), Color("85cbb3")][city]
 		if portal_art == null:
 			add_landmark(&"portal", town.portals[city], Vector2.ZERO, accent, terrain_landmarks)
 		else:
-			add_town_prop(portal_art, town.portals[city] + Vector2(0, 1.15), 6.4, &"travel_gates")
-		add_town_sign("Городской портал", town.portals[city] + Vector2(0, 2.4))
+			portal_sprites.append(add_town_prop(portal_art, town.portals[city] + Vector2(0, 1.15), 6.4, &"travel_gates"))
+		add_town_sign("Городской портал · управляющий", town.portals[city] + Vector2(0, 2.4))
 		add_town_sign("Площадь журавля", town.statues[city] + Vector2(0, CoastalTown.STATUE_RADIUS + 0.75))
 		var arena := add_landmark(&"arena", town.arenas[city].get_center(), town.arenas[city].size, accent, terrain_landmarks)
 		arena.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		arena.art = arena_art[city]
+		arena.art = arena_art[city % arena_art.size()]
 		add_town_sign("Арена для дуэлей", Vector2(town.arenas[city].get_center().x, town.arenas[city].end.y + 0.9))
+	var court := add_landmark(&"sect_court", CoastalTown.SECT_COURT, Vector2.ONE * CoastalTown.COURT_RADIUS * 2.0, Color("d6b975"), terrain_landmarks)
+	var mosaic := RasterArt.grid_frames("res://art/sect-court.png", 1, 1, false)
+	if not mosaic.is_empty():
+		court.art = mosaic[0]
+		court.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	add_landmark(&"boat", town.boat, Vector2.ZERO, CoastalTown.CITY_COLORS[0], scenery)
 	add_landmark(&"dock", Vector2(24672, 85665.9), Vector2.ZERO, CoastalTown.CITY_COLORS[0], terrain_landmarks)
 	for formation in town.ridges:
@@ -413,15 +460,51 @@ func load_town() -> void:
 		terrain_landmarks.add_child(ridge)
 		town_props.append(ridge)
 		add_town_sign(formation.name, formation.crest[-1] + Vector2(0, 1.4))
-	tree_art = RasterArt.horizontal_frames("res://art/coastal-trees.png", 2)
-	for tree in town.trees:
-		var coordinate := Terrain.chunk_coordinate(Vector2i(tree.foot))
-		if not tree_chunks.has(coordinate):
-			tree_chunks[coordinate] = []
-		tree_chunks[coordinate].append(tree)
+	tree_art = RasterArt.horizontal_frames("res://art/coastal-trees.png", 2).duplicate()
+	for side in [-1, 1]:
+		for y in [8, 12]:
+			add_landmark(&"herb_bed", CoastalTown.VILLAGE + Vector2(15 * side, y), Vector2(15, 2.5), Color("98b97a"), terrain_landmarks)
+	add_town_sign("Лунный Луг · 2,4 км ↖", CoastalTown.VILLAGE_ROAD[-1] + Vector2(-4, 0))
+	add_town_sign(CoastalTown.VILLAGE_NAME, CoastalTown.VILLAGE + Vector2(0, 17))
+	if tree_art.size() == 2:
+		for side in [-1, 1]:
+			add_town_prop(tree_art[0], CoastalTown.SECT_GATE + Vector2(12.4 * side, 0.7), 5.6, &"sect_trees")
+			add_town_prop(tree_art[1], CoastalTown.SECT_GATE + Vector2(9.3 * side, 2.1), 4.2, &"sect_trees")
+			add_town_prop(tree_art[0], CoastalTown.RUINS + Vector2(side * 3.3, -3.2), 4.5, &"sect_trees")
+	var extra := RasterArt.grid_frames(Landscape.SHEET, 3, 3)
+	if tree_art.size() == 2 and extra.size() == 9:
+		tree_art.append_array(extra)
+		add_crimson_court()
+		for side in [-1, 1]:
+			for offset in [Vector2(5, 15), Vector2(26, 6), Vector2(28, -10)]:
+				add_town_prop(tree_art[Landscape.Art.MAPLE], CoastalTown.VILLAGE + Vector2(side * offset.x, offset.y), 5, &"village_trees")
+		landscape = Landscape.new(town, terrain)
+		tree_chunks = landscape.chunks
+	else:
+		for tree in town.trees:
+			var coordinate := Terrain.chunk_coordinate(Vector2i(tree.foot))
+			if not tree_chunks.has(coordinate):
+				tree_chunks[coordinate] = []
+			tree_chunks[coordinate].append(tree)
 	resident_art = RasterArt.grid_frames("res://art/region17-residents.png", 3, 2)
 	sync_residents()
 	position_residents()
+
+func add_crimson_court() -> void:
+	var center_point := CoastalTown.CRIMSON_COURT
+	add_landmark(&"crimson_court", center_point, Vector2.ONE * 10, Color("e7b46a"), terrain_landmarks)
+	var hall := RasterArt.horizontal_frames("res://art/pagoda-eight-winds.png", 1)
+	if not hall.is_empty():
+		add_town_prop(hall[0], center_point + Vector2(0, -5.5), 14, &"crimson_hall").modulate = Color("ff9598")
+	for side: int in [-1, 1]:
+		add_town_prop(tree_art[Landscape.Art.PAVILION], center_point + Vector2(side * 9, -1), 6.5, &"crimson_hall")
+		add_town_prop(tree_art[Landscape.Art.MAPLE], center_point + Vector2(side * 7.5, 6), 5, &"crimson_hall")
+		add_town_prop(tree_art[Landscape.Art.MAPLE], center_point + Vector2(side * 12.5, 3), 6, &"crimson_hall")
+		add_town_prop(tree_art[Landscape.Art.STELE], center_point + Vector2(side * 3.8, 10), 2.2, &"crimson_hall").modulate = Color("ff8996")
+	add_town_sign(CoastalTown.CRIMSON_NAME, center_point + Vector2(0, -5.7))
+	for prop in town_props:
+		if prop.is_in_group(&"crimson_hall"):
+			court_props.append(prop)
 
 func sync_residents() -> void:
 	if town == null or resident_art.is_empty():
@@ -434,7 +517,7 @@ func sync_residents() -> void:
 		if not resident.alive or resident not in current:
 			var sprite: Sprite2D = resident_sprites[resident]
 			town_props.erase(sprite)
-			scenery.remove_child(sprite)
+			sprite.get_parent().remove_child(sprite)
 			sprite.queue_free()
 			resident_sprites.erase(resident)
 			resident_poses.erase(resident)
@@ -459,7 +542,7 @@ func add_landmark(type: StringName, point: Vector2, dimensions: Vector2, color: 
 	return landmark
 
 func update_trees(visible: Rect2i) -> void:
-	if town == null or tree_art.size() != 2:
+	if town == null or tree_art.size() < 2:
 		return
 	var first := Terrain.chunk_coordinate(visible.position)
 	var last := Terrain.chunk_coordinate(visible.end - Vector2i.ONE)
@@ -473,12 +556,47 @@ func update_trees(visible: Rect2i) -> void:
 	for y in range(first.y, last.y + 1):
 		for x in range(first.x, last.x + 1):
 			var coordinate := Vector2i(x, y)
-			if visible_tree_chunks.has(coordinate) or not tree_chunks.has(coordinate):
+			if visible_tree_chunks.has(coordinate):
 				continue
 			var sprites: Array[Sprite2D] = []
-			for tree: Dictionary in tree_chunks[coordinate]:
-				sprites.append(add_town_prop(tree_art[tree.art], tree.foot, tree.width, &"town_trees", false))
+			var props: Array = tree_chunks.get(coordinate, []).duplicate()
+			if landscape != null:
+				props.append_array(landscape.wild_props(coordinate))
+			for tree: Dictionary in props:
+				var sprite := add_town_prop(tree_art[tree.art], tree.foot, tree.width, &"town_trees", false)
+				if tree.art >= Landscape.Art.BAMBOO:
+					sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+					if tree.art in [Landscape.Art.MAPLE, Landscape.Art.WILLOW, Landscape.Art.BAMBOO, Landscape.Art.LOG, Landscape.Art.FLOWERS]:
+						sprite.flip_h = (terrain.tile_hash(Vector2i(tree.foot)) & 1) != 0
+				sprites.append(sprite)
 			visible_tree_chunks[coordinate] = sprites
+
+func fade_overlapping_scenery() -> void:
+	for sprite in faded_props:
+		if is_instance_valid(sprite):
+			sprite.modulate.a = 1.0
+	faded_props.clear()
+	if not hero.visible:
+		return
+	var feet := hero_position - scenery_origin
+	if hero_position.distance_squared_to(CoastalTown.CRIMSON_COURT) < 40.0 * 40.0:
+		for sprite in court_props:
+			fade_if_behind(sprite, feet)
+	var first := Terrain.chunk_coordinate(Vector2i(hero_position - Vector2(5, 0)))
+	var last := Terrain.chunk_coordinate(Vector2i(hero_position + Vector2(5, 10)))
+	for y in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			for sprite: Sprite2D in visible_tree_chunks.get(Vector2i(x, y), []):
+				var delta := sprite.position - feet
+				if delta.y < 0 or delta.y > 10 or absf(delta.x) > 5:
+					continue
+				fade_if_behind(sprite, feet)
+
+func fade_if_behind(sprite: Sprite2D, feet: Vector2) -> void:
+	var bounds := Rect2(sprite.position + sprite.offset * sprite.scale, sprite.texture.get_size() * sprite.scale)
+	if feet.y <= sprite.position.y and bounds.grow(0.3).has_point(feet) and bounds.size.y > 1.0:
+		sprite.modulate.a = 0.32
+		faded_props.append(sprite)
 
 func remove_tree_chunk(coordinate: Vector2i) -> void:
 	for sprite: Sprite2D in visible_tree_chunks[coordinate]:
@@ -555,6 +673,9 @@ func load_campfire_art() -> void:
 	campfire_material.set_shader_parameter("sprite_region", Vector4(origin.x, origin.y, dimensions.x, dimensions.y))
 
 func update_daylight() -> void:
+	if mountain_view.visible and mountain_view.cave >= 0:
+		area.modulate = Color.WHITE
+		return
 	var day_length := WorldSimulation.SECONDS_PER_DAY
 	var hour := fposmod(simulation.elapsed, day_length) * 24.0 / day_length
 	for index in range(1, DAYLIGHT.size()):
@@ -579,8 +700,17 @@ func hero_movement() -> Vector2:
 		return Vector2.ZERO
 	return Input.get_vector(&"walk_west", &"walk_east", &"walk_north", &"walk_south")
 
-func refresh_character() -> void:
+func refresh_hero_status() -> void:
 	hero_status.refresh(simulation.hero)
+	var title := simulation.merits.title() if simulation.admission.joined else "Странник"
+	if simulation.admission.joined and simulation.admission.crimson():
+		title = "Ученик Багровой Звезды"
+	if hero_status.title_label.text != title:
+		hero_status.title_label.text = title
+		hero_status.title_label.add_theme_font_size_override("font_size", 13 if simulation.admission.joined else 17)
+
+func refresh_character() -> void:
+	refresh_hero_status()
 	character_panel.refresh()
 	if ability_bar.visible:
 		ability_bar.refresh()
@@ -594,6 +724,11 @@ func refresh_character() -> void:
 		hero_activity.text = Cultivation.ability_definition(aiming_ability).name + " · " + guide + " · Esc — отменить"
 	elif simulation.hero.breaking_through():
 		hero_activity.text = "Ци собирается для прорыва"
+	elif simulation.admission.pending() and simulation.admission.at_trial(simulation.hero_point) and simulation.hero.hp > 0:
+		var trial := simulation.admission
+		var remaining := WorldSimulation.Admission.duration(trial.branch, simulation.hero.traits) - trial.progress
+		var instruction := "Медитируй ещё %.1f с" % remaining if simulation.hero_meditating and simulation.meditation_ability < 0 else "M — начать испытание"
+		hero_activity.text = "%s · %s" % [Cultivation.MANUALS[trial.branch].name, instruction.replace(".", ",")]
 	elif simulation.hero_meditating:
 		var meditation := simulation.meditation_label() + " · M"
 		if simulation.meditation_ability < 0:
@@ -601,31 +736,69 @@ func refresh_character() -> void:
 		hero_activity.text = meditation if hero_activity.text.is_empty() else hero_activity.text + "\n" + meditation
 	elif simulation.abilities.casting >= 0:
 		hero_activity.text = "Подготовка: " + Cultivation.ability_definition(simulation.abilities.casting).name
-	elif simulation.abilities.guard_remaining > 0.0:
-		var guard := "Защита · +%.0f к поглощению · %.1f с" % [simulation.abilities.guard_bonus, simulation.abilities.guard_remaining]
-		hero_activity.text = guard if hero_activity.text.is_empty() else hero_activity.text + "\n" + guard
+	elif simulation.abilities.guard_remaining > 0.0 or simulation.abilities.counter_remaining > 0.0:
+		var combat := simulation.abilities
+		var hints := PackedStringArray()
+		if not simulation.hero_notice.is_empty() and (combat.guard_ability < 0 or simulation.hero_notice != Cultivation.ability_definition(combat.guard_ability).name):
+			hints.append(simulation.hero_notice)
+		if combat.guard_remaining > 0.0:
+			match combat.guard_ability:
+				Cultivation.QI_GUARD:
+					hints.append("Покров · %.1f с · Волна за %.1f ци" % [combat.guard_remaining, combat.cast_cost(simulation.hero, HeroAbilities.QI_WAVE)])
+				Cultivation.ICE_GUARD:
+					hints.append("Завеса · %.1f с · Первый удар −%.0f" % [combat.guard_remaining, combat.guard_bonus])
+				_:
+					hints.append("Защита · +%.0f к поглощению · %.1f с" % [combat.guard_bonus, combat.guard_remaining])
+		if combat.counter_remaining > 0.0:
+			hints.append("Ледяная игла · +%d урона · %.1f с" % [Cultivation.COUNTER_DAMAGE, combat.counter_remaining])
+		hero_activity.text = "\n".join(hints)
 	elif hero_activity.text.is_empty() and simulation.hero.active_manual < 0:
 		hero_activity.text = "B — открыть рюкзак и изучить мануал"
-	elif hero_activity.text.is_empty() and simulation.has_training_target() and hero_position.distance_to(simulation.abilities.TARGET_POINT) <= 10.0:
-		hero_activity.text = "K — умения · Перетащи приём на панель внизу"
+	elif simulation.hero.hp > 0 and simulation.hero.knows_ability(HeroAbilities.QI_WAVE) and simulation.has_training_target():
+		var hint := training_hint()
+		if not hint.is_empty():
+			hero_activity.text = hint if hero_activity.text.is_empty() else hero_activity.text + "\n" + hint
+	if simulation.merits.task == WorldSimulation.Merits.Task.COURT and simulation.hero_meditating and WorldSimulation.Admission.on_mosaic(simulation.hero_point) and not simulation.merits.ready(simulation.herbs):
+		hero_activity.text = simulation.merits.objective(simulation.herbs)
 	if town != null and hero.visible:
 		var alarm_city := simulation.society.alarm_city_at(hero_position)
 		if alarm_city >= 0:
 			var alarm: String = "Тревога · " + CoastalTown.CITY_NAMES[alarm_city]
 			hero_activity.text = alarm if hero_activity.text.is_empty() else alarm + "\n" + hero_activity.text
-		var benefit := town.terrain_bonus(hero_position)
+		var benefit := simulation.hero_terrain_bonus()
 		if benefit > 0.0:
-			var boost := "Площадь журавля · +%.0f%% к скорости культивации" % (benefit * 100)
+			var place := "Двор секты" if hero_position.distance_to(CoastalTown.SECT_COURT) <= CoastalTown.COURT_RADIUS else "Площадь журавля"
+			if simulation.current_cave() >= 0:
+				place = "Каменный лотос"
+			var boost := "%s · +%.0f%% к скорости культивации" % [place, benefit * 100]
 			hero_activity.text = boost if hero_activity.text.is_empty() else hero_activity.text + "\n" + boost
 		if simulation.duel_opponent != null:
 			var duel := "Дуэль · " + simulation.duel_opponent.person_name
 			hero_activity.text = duel if hero_activity.text.is_empty() else duel + "\n" + hero_activity.text
-	hero_activity.visible = hero.visible and not hero_activity.text.is_empty() and not character_panel.any_open() and not survey_map.visible
+	if simulation.news.unread and aiming_ability < 0:
+		var summary_hint := simulation.news.summary.get_slice("\n", 0) + " · Сводка (J)"
+		hero_activity.text = summary_hint if hero_activity.text.is_empty() else hero_activity.text + "\n" + summary_hint
+	if simulation.society.hero_oath.city >= 0:
+		var duty := simulation.society.hero_oath.status()
+		hero_activity.text = duty if hero_activity.text.is_empty() else duty + "\n" + hero_activity.text
+	hero_activity.visible = hero.visible and not hero_activity.text.is_empty() and not character_panel.any_open() and not survey_map.visible and not conversation.visible
 	position_notice()
 	if survey_map.visible:
-		survey_map.set_view(terrain, town, simulation.fog_cells, hero_position)
+		target_inspection.hide()
+		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position))
 	sync_dock()
 	queue_redraw()
+
+func training_hint() -> String:
+	var distance := hero_position.distance_to(HeroAbilities.TARGET_POINT)
+	if distance > HeroAbilities.BASIC_ATTACK_RANGE:
+		return ""
+	var slot := simulation.abilities.slotted.find(HeroAbilities.QI_WAVE)
+	if slot < 0:
+		return "K — перетащи «Волну ци» на панель внизу"
+	if distance > simulation.hero.ability_range(HeroAbilities.QI_WAVE):
+		return "Подойди ближе к учебной мишени"
+	return "Наведи курсор на мишень и нажми %d" % (slot + 1)
 
 func position_notice() -> void:
 	var notice := area.position + Vector2(12, 10)
@@ -639,10 +812,13 @@ func toggle_survey_map() -> void:
 	elif hero.visible and town != null and not conversation.visible:
 		character_panel.close_all()
 		aiming_ability = -1
-		survey_map.set_view(terrain, town, simulation.fog_cells, hero_position)
+		target_inspection.hide()
+		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position))
 		survey_map.show()
 
 func update_field_markers() -> void:
+	if town != null:
+		mountain_view.sync(Mountains.cave_at(hero_position), simulation.mountain_days, int(simulation.elapsed / WorldSimulation.SECONDS_PER_DAY))
 	var dimensions := area.size / display_tile()
 	var bounds := Rect2(center - dimensions * 0.5, dimensions).grow(CAMPFIRE_RADIUS + 0.6)
 	var markers := simulation.region_markers(bounds)
@@ -727,6 +903,14 @@ func sprite_contains_cursor(sprite: Sprite2D, cursor: Vector2) -> bool:
 
 func resident_inspection(person: TownResident) -> Dictionary:
 	var result := {"type": "person", "label": person.person_name, "rank": 0, "hp": person.health(), "max_hp": TownResident.MORTAL_MAX_HP}
+	if Sect.belongs(person):
+		result.label += " · " + person.role
+	if person.injury().severity != Cultivation.Injury.Severity.NONE:
+		result.injury = person.injury().description()
+	if simulation.society.escorts.has(person):
+		result.escort = simulation.society.escorts[person].person_name
+	if person.memory.visits > 0:
+		result.label += " · " + person.memory.attitude()
 	if person.cultivation != null:
 		var cultivation := person.cultivation
 		result.merge({"rank": cultivation.rank, "technique": cultivation.technique_name(), "max_hp": cultivation.max_hp(),
@@ -739,6 +923,13 @@ func beast_inspection(beast: Wildlife.Beast) -> Dictionary:
 		"qi": beast.qi, "max_qi": beast.max_qi()}
 
 func sync_dock() -> void:
+	hero_status.visible = hero.visible and not survey_map.visible
+	dock.visible = hero.visible and not conversation.visible and not survey_map.visible
+	ability_bar.visible = dock.visible
+	minimap.visible = dock.visible and town != null and not character_panel.any_open() and aiming_ability < 0 and minimap.size.x >= 90
+	if minimap.visible:
+		var span := area.size / display_tile()
+		minimap.sync(simulation, hero_position, facing, open_building, Rect2(center - span * 0.5, span))
 	dock.attributes.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.ATTRIBUTES))
 	dock.backpack.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.BACKPACK))
 	dock.abilities.set_pressed_no_signal(character_panel.is_page_open(CharacterPanel.Scroll.Page.ABILITIES))
@@ -828,24 +1019,61 @@ func face_direction(direction: Vector2) -> void:
 func position_residents() -> void:
 	visible_residents.clear()
 	var nearest: TownResident
+	var companion: TownResident
 	var distance := TALK_RANGE
 	var dimensions := area.size / display_tile()
 	var visible_world := Rect2(center - dimensions * 0.5, dimensions).grow(HERO_HEIGHT_METERS)
+	var cave := simulation.current_cave() if hero.visible else -1
+	var layer := cave_actors if cave >= 0 else scenery
 	for resident in residents:
 		var sprite: Sprite2D = resident_sprites[resident]
-		sprite.visible = (resident.room < 0 or resident.room == open_building) and visible_world.has_point(resident.point)
+		sprite.visible = resident.alive and (resident.room < 0 or resident.room == open_building) and visible_world.has_point(resident.point) \
+			and Mountains.cave_at(resident.point) == cave
 		if not sprite.visible:
 			continue
+		if sprite.get_parent() != layer:
+			sprite.reparent(layer, false)
 		visible_residents.append(resident)
 		position_resident_pose(resident, sprite)
 		if hero.visible and sprite.visible:
+			if resident.memory.ferry != TownResident.Memory.Ferry.NONE:
+				companion = resident
 			var separation := resident.point.distance_to(hero_position)
 			if separation < distance:
 				nearest = resident
 				distance = separation
+	if prefer_sect_conversation(nearest):
+		companion = nearest
+	companion_label.visible = companion != null and not conversation.visible and not survey_map.visible
+	if companion_label.visible:
+		var waiting := companion.memory.ferry == TownResident.Memory.Ferry.WAITING
+		if waiting and companion.pause > 0.0 and companion.point.distance_to(hero_position) < TALK_RANGE:
+			nearest = companion
+		var caption_text := companion.person_name
+		if Sect.belongs(companion):
+			caption_text = companion.role + " · " + caption_text
+		if companion == nearest and (Sect.belongs(companion) or world_interaction_hint().is_empty()):
+			caption_text += " · E"
+		elif waiting:
+			caption_text += " · ?"
+		if companion_label.text != caption_text:
+			companion_label.text = caption_text
+			companion_label.reset_size()
+		var foot := (companion.point - center) * display_tile() + area.size * 0.5
+		companion_label.position = foot - Vector2(companion_label.size.x * 0.5, HERO_HEIGHT_METERS * display_tile() + companion_label.size.y + 3)
 	if nearest != nearby_resident:
 		nearby_resident = nearest
 		queue_redraw()
+
+# The first three rows face south, east and north. The idle side pose faces west.
+static func robe_pose(direction: int, seated: bool, moving: bool, step: int) -> int:
+	if seated:
+		return 15
+	var row := 1 if direction == 3 else direction
+	return row * 4 + step % 4 if moving else 12 + row
+
+static func robe_flip(direction: int, seated: bool, moving: bool) -> bool:
+	return not seated and direction == (3 if moving else 1)
 
 func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	var age := simulation.elapsed - resident.strike_at
@@ -853,7 +1081,7 @@ func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	var attacking := age >= -WorldSimulation.STRIKE_WINDUP and age < 0.28
 	var recoil := clampf(1.0 - (simulation.elapsed - resident.hurt_at) / 0.26, 0.0, 1.0)
 	var gathering := resident.cultivation != null and resident.cultivation.breaking_through()
-	var meditating := resident.cultivation != null and (resident.meditating or gathering)
+	var meditating := resident.meditating or gathering
 	var appearance := resident.appearance
 	var art := resident_art[appearance]
 	var seated_art: AtlasTexture
@@ -865,7 +1093,17 @@ func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	var height := HERO_HEIGHT_METERS
 	var source_height := art.get_height()
 	var flip := false
-	if seated_art != null:
+	var uniform := topknot_frames if appearance in [0, 3, 5] else disciple_frames
+	var crimson := resident.faction == CoastalTown.CRIMSON_NAME
+	var disciple := ((Sect.belongs(resident) and resident.office == &"disciple") or crimson) and uniform.size() == 16
+	if disciple:
+		var moving := resident.moving and resident != conversation.resident
+		var step := int(resident.walk_distance / TownResident.METERS_PER_POSE)
+		art = uniform[robe_pose(resident.facing, meditating, moving, step)]
+		height = LOTUS_HEIGHT_METERS if meditating else HERO_HEIGHT_METERS
+		source_height = art.get_height()
+		flip = robe_flip(resident.facing, meditating, moving)
+	elif seated_art != null:
 		art = seated_art
 		height = LOTUS_HEIGHT_METERS
 		source_height = art.get_height()
@@ -887,7 +1125,7 @@ func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	sprite.rotation = resident.strike_direction.x * lunge * 0.33
 	var standing_point := resident.point - scenery_origin
 	sprite.position = standing_point + resident.strike_direction * lunge + resident.hurt_direction * recoil * 0.16
-	sprite.self_modulate = resident.tint.lerp(Color("ffb6a2"), recoil * 0.62)
+	sprite.self_modulate = (Color.WHITE if disciple and not crimson else resident.tint).lerp(Color("ffb6a2"), recoil * 0.62)
 	var mark: MeditationAura = meditation_marks.get(resident)
 	if meditating and not gathering and mark == null:
 		mark = add_meditation_mark(sprite)
@@ -929,16 +1167,30 @@ func open_hunt_trade() -> void:
 	character_panel.open_trading_post(keeper)
 	refresh_character()
 
+func prefer_sect_conversation(person: TownResident) -> bool:
+	return Sect.belongs(person) and hero_position.distance_to(person.point) < hero_position.distance_to(CoastalTown.SECT_GATE)
+
+func arrive_by_portal() -> void:
+	aiming_ability = -1
+	apply_teleport(simulation.hero_point)
+	update_field_markers()
+	refresh_character()
+
 func interact_world() -> void:
 	simulation.hero_point = hero_position
-	if simulation.use_portal():
-		aiming_ability = -1
-		apply_teleport(simulation.hero_point)
+	var keeper := simulation.portal_keeper_at(hero_position)
+	if keeper != null:
+		talk_to(keeper)
+	elif prefer_sect_conversation(nearby_resident):
+		talk_to(nearby_resident)
 	elif simulation.try_duel():
 		if simulation.hero_point != hero_position:
 			apply_teleport(simulation.hero_point)
 	elif not simulation.interact_region() and nearby_resident != null:
 		talk_to(nearby_resident)
+	if simulation.hero_point != hero_position:
+		aiming_ability = -1
+		apply_teleport(simulation.hero_point)
 	update_field_markers()
 	refresh_character()
 
@@ -958,7 +1210,7 @@ func greet_at_gate() -> void:
 
 func talk_to(resident: TownResident) -> void:
 	if conversation.start(resident):
-		character_panel.journal.hide()
+		character_panel.close_all()
 		aiming_ability = -1
 		simulation.stop_hero_meditation("Медитация прервана разговором.")
 		simulation.cancel_cast("Применение прервано разговором.")
@@ -980,7 +1232,7 @@ func advance_hero(direction: Vector2, delta: float) -> void:
 			if step == Vector2.ZERO:
 				continue
 			var target := hero_position + step
-			var crosses_ridge := town != null and town.ridge_crossed(hero_position, target, WorldSimulation.FOOT_RADIUS)
+			var crosses_ridge := town != null and simulation.current_cave() < 0 and town.ridge_crossed(hero_position, target, WorldSimulation.FOOT_RADIUS)
 			if not crosses_ridge and not simulation.duel_blocks_step(hero_position, target) and has_solid_ground(target) \
 				and simulation.hero_can_walk_past_bodies(hero_position, target):
 				hero_position = target
@@ -994,28 +1246,33 @@ func advance_hero(direction: Vector2, delta: float) -> void:
 	rebuild()
 
 func has_solid_ground(point: Vector2) -> bool:
+	var cave := simulation.current_cave()
+	if cave >= 0:
+		return Mountains.cave_at(point) == cave
 	return simulation.has_solid_ground(point, tile_value)
 
 func apply_teleport(point: Vector2) -> void:
-	center += point - hero_position
+	target_inspection.hide()
+	center = point if mountain_view.cave >= 0 else center + (point - hero_position)
 	hero_position = point
 	walking = false
 	walk_time = 0.0
 	rebuild()
 
 func tile_value(tile: Vector2i) -> int:
-	var coordinate := Terrain.chunk_coordinate(tile)
-	if not chunks.has(coordinate):
-		chunks[coordinate] = terrain.generate_chunk(coordinate)
-	var offset := tile - coordinate * Terrain.CHUNK_SIZE
-	return chunks[coordinate][offset.y * Terrain.CHUNK_SIZE + offset.x]
+	return terrain_window.value_at(tile, terrain)
 
 func update_cutaway(pixels: float) -> void:
+	for portal in portal_sprites:
+		var bounds := Rect2(portal.position + portal.offset * portal.scale, portal.texture.get_size() * portal.scale)
+		var feet := hero_position - scenery_origin
+		var behind := feet.y <= portal.position.y and bounds.grow(0.35).has_point(feet)
+		portal.modulate.a = 0.30 if hero.visible and behind else 1.0
 	var next_building := -1
 	if hero.visible:
 		for index in building_interiors.size():
 			var interior := building_interiors[index]
-			if interior != null and interior.reveals_at(hero_position):
+			if interior != null and interior.art != null and interior.reveals_at(hero_position):
 				next_building = index
 				break
 	if next_building != open_building:
@@ -1040,9 +1297,21 @@ func next_facing() -> void:
 func position_hero() -> void:
 	if not hero.visible:
 		return
+	var disciple := simulation.admission.joined and disciple_frames.size() == 16
+	var robe := WorldSimulation.Factions.ROBE if disciple and simulation.admission.crimson() else Color.WHITE
+	character_panel.scroll.portrait.self_modulate = robe
+	hero_status.portrait.self_modulate = robe
+	var portrait := disciple_frames[12] if disciple else frames[0]
+	if character_panel.scroll.portrait.texture != portrait:
+		character_panel.scroll.portrait.texture = portrait
+		hero_status.set_portrait(portrait)
 	var seated := (simulation.hero_meditating or (simulation.hero.breaking_through() and not walking)) and lotus_poses.size() == 3
 	var height: float
-	if seated:
+	hero.flip_h = disciple and robe_flip(facing, seated, walking)
+	if disciple:
+		hero.texture = disciple_frames[robe_pose(facing, seated, walking, int(walk_time * WALK_FPS))]
+		height = hero.texture.get_height()
+	elif seated:
 		hero.texture = lotus_poses[0]
 		height = hero.texture.get_height()
 	elif walking and not walk_heights.is_empty():
@@ -1061,7 +1330,7 @@ func position_hero() -> void:
 	var lunge := clampf(1.0 - (simulation.elapsed - simulation.hero_strike_at) / 0.24, 0.0, 1.0) * 0.18
 	hero.position = hero_position - scenery_origin + simulation.hero_hurt_direction * recoil * 0.18 + simulation.hero_strike_direction * lunge
 	hero.rotation = simulation.hero_strike_direction.x * lunge * 0.34
-	hero.modulate = Color.WHITE.lerp(Color("ffab98"), recoil * 0.63)
+	hero.modulate = robe.lerp(Color("ffab98"), recoil * 0.63)
 	facing_button.disabled = seated
 	var facing_text: String = "Герой · медитация" if seated else "Герой · " + HERO_DIRECTIONS[facing]
 	facing_button.tooltip_text = facing_text
@@ -1165,6 +1434,9 @@ func pan(offset: Vector2i) -> void:
 	rebuild()
 
 func display_tile() -> float:
+	if hero.visible and town != null and Mountains.cave_at(hero_position) >= 0:
+		# Fill larger displays without hiding either end of the room.
+		return maxf(tile_pixels, minf(area.size.x / 24.0, area.size.y / 16.0))
 	return tile_pixels
 
 func rebuild() -> void:
@@ -1178,29 +1450,49 @@ func rebuild() -> void:
 		return
 	dock.fit(area.get_rect())
 	ability_bar.fit(area.get_rect(), dock.position.x)
+	minimap.fit(area.get_rect(), ability_bar.get_rect())
 	hero_status.set_workspace(area.get_rect().grow(-5.0))
 	position_notice()
-	var window_insets := Vector2(20, maxf(dock.size.y, ability_bar.size.y) + 30)
+	var window_insets := Vector2(20, maxf(dock.size.y, ability_bar.size.y) + 24)
 	character_panel.fit(Rect2(area.position + Vector2(10, 10), (area.size - window_insets).max(Vector2.ZERO)))
 	var pixels := display_tile()
 	var half_screen := area.size * 0.5
 	var half_view := half_screen / pixels
-	survey_map.position = area.position + Vector2(6, 6)
-	survey_map.size = area.size - Vector2(12, 12)
+	var cave := Mountains.cave_at(hero_position) if hero.visible and town != null else -1
+	if cave >= 0:
+		var margin := (half_view - Vector2(1.5, 2.5)).max(Vector2.ZERO)
+		var focus: Vector2 = Mountains.CENTERS[cave]
+		center = focus.clamp(hero_position - margin, hero_position + margin)
+	scenery.visible = cave < 0
+	var actor_layer := cave_actors if cave >= 0 else scenery
+	if hero.get_parent() != actor_layer:
+		hero.reparent(actor_layer, false)
+	mountain_view.visible = town != null and hero.visible
+	mountain_view.position = (MountainView.ANCHOR - center) * pixels + half_screen
+	mountain_view.scale = Vector2.ONE * pixels
+	# Keep the time controls accessible while inspecting a live map.
+	survey_map.position = area.position + Vector2(6, 44)
+	survey_map.size = area.size - Vector2(12, 50)
 	# Subtract nearby world positions before converting to pixels.
 	scenery.position = (scenery_origin - center) * pixels + half_screen
 	scenery.scale = Vector2.ONE * pixels
-	for canvas: Node2D in [terrain_landmarks, field_markers, ability_effects]:
+	for canvas: Node2D in [terrain_landmarks, field_markers, ability_effects, cave_actors]:
 		canvas.position = scenery.position
 		canvas.scale = scenery.scale
 	ability_effects.origin = scenery_origin
-	ability_effects.visible = hero.visible
+	ability_effects.visible = hero.visible and cave < 0
 	ability_effects.show_target = town != null and simulation.has_training_target()
 	update_cutaway(pixels)
 	position_hero()
 	position_residents()
 	conversation.fit(area.get_rect())
-	town_signs.visible = pixels >= 12.0
+	town_signs.visible = pixels >= 12.0 and cave < 0
+	if cave >= 0:
+		# Keep the surface tile window cached at the door until we return.
+		update_field_markers()
+		update_daylight()
+		queue_redraw()
+		return
 	for sign: Label in town_signs.get_children():
 		var point: Vector2 = sign.get_meta(&"world_point")
 		sign.position = (point - center) * pixels + half_screen - sign.size * 0.5
@@ -1208,16 +1500,23 @@ func rebuild() -> void:
 	var end := Vector2i((center + half_view).ceil())
 	var visible := Rect2i(origin, end - origin)
 	update_trees(visible.grow(8))
+	fade_overlapping_scenery()
 	if hero.visible:
 		update_field_markers()
 	update_daylight()
-	if painted_scale != pixels or not painted_tiles.encloses(visible) or (not hero.visible and painted_tiles != visible):
+	if walking and hero.visible and painted_scale == pixels and painted_tiles.size.x >= visible.size.x + 4 and painted_tiles.size.y >= visible.size.y + 4 and painted_tiles.intersects(visible):
+		# Slide just far enough to retain two off-screen tiles on every side.
+		var guard := visible.grow(2)
+		var origin_tile := painted_tiles.position.clamp(guard.end - painted_tiles.size, guard.position)
+		if origin_tile != painted_tiles.position:
+			paint_terrain(Rect2i(origin_tile, painted_tiles.size), painted_tiles)
+	elif painted_scale != pixels or not painted_tiles.encloses(visible) or (not hero.visible and painted_tiles != visible):
 		paint_terrain(visible.grow(CAMERA_MARGIN) if hero.visible else visible)
 		painted_scale = pixels
 	var painted_offset := center - Vector2(painted_tiles.position)
 	for layer in [ground, features]:
 		layer.scale = Vector2.ONE * (pixels / Tiles.TILE_PIXELS)
-		layer.position = half_screen - painted_offset * pixels
+		layer.position = half_screen - (center - Vector2(terrain_window.anchor)) * pixels
 	if shore_transitions.visible:
 		shore_transitions.size = area.size
 		shore_material.set_shader_parameter("view_origin", painted_offset + Vector2.ONE - half_view)
@@ -1225,82 +1524,19 @@ func rebuild() -> void:
 	loaded_cells = visible.get_area()
 	queue_redraw()
 
-func paint_terrain(bounds: Rect2i) -> void:
+func paint_terrain(bounds: Rect2i, previous := Rect2i()) -> void:
 	painted_tiles = bounds
-	var padded := bounds.grow(1)
-	var first := Terrain.chunk_coordinate(padded.position)
-	var last := Terrain.chunk_coordinate(padded.end - Vector2i.ONE)
-	var visible := {}
-	for y in range(first.y, last.y + 1):
-		for x in range(first.x, last.x + 1):
-			var coordinate := Vector2i(x, y)
-			visible[coordinate] = chunks[coordinate] if chunks.has(coordinate) else terrain.generate_chunk(coordinate)
-	chunks = visible
-	ground.clear()
-	features.clear()
-	var has_coast_art := ground.tile_set.has_source(Tiles.COAST_SOURCE)
-	var has_cobblestone := ground.tile_set.has_source(Tiles.COBBLESTONE_SOURCE)
-	var samples := PackedByteArray()
-	samples.resize(padded.get_area() * 3)
-	var land_samples := PackedByteArray()
-	land_samples.resize(padded.get_area() * 3)
-	var land_types := {}
-	var has_wet_sand := false
-	var has_other_ground := false
-	var has_deep_water := false
-	var has_shallow_water := false
-	for y in padded.size.y:
-		for x in padded.size.x:
-			var tile := padded.position + Vector2i(x, y)
-			var value := tile_value(tile)
-			@warning_ignore("integer_division")
-			var material := value / Terrain.VARIANTS
-			var street := false
-			var cobblestone := false
-			var city_path := false
-			if town != null and material >= Terrain.Ground.BEACH:
-				var midpoint := Vector2(tile) + Vector2(0.5, 0.5)
-				cobblestone = has_cobblestone and town.city_at(midpoint) >= 0
-				city_path = cobblestone and town.is_street(midpoint)
-				street = cobblestone or town.paved_at(midpoint)
-				if street and not cobblestone:
-					material = Terrain.Ground.BEACH
-			var sample := y * padded.size.x + x
-			var land := material >= Terrain.Ground.BEACH
-			var wet := material == Terrain.Ground.WET_SAND
-			var shallow := material == Terrain.Ground.SHALLOW_WATER
-			samples[sample * 3] = 255 if land else 0
-			samples[sample * 3 + 1] = 255 if land and not wet else 0
-			samples[sample * 3 + 2] = 255 if shallow else 0
-			has_wet_sand = has_wet_sand or wet
-			has_other_ground = has_other_ground or not wet
-			has_shallow_water = has_shallow_water or shallow
-			has_deep_water = has_deep_water or material == Terrain.Ground.DEEP_WATER
-			var channel: int = -1 if cobblestone else LAND_TRANSITION_CHANNELS.get(material, -1)
-			if channel >= 0:
-				land_samples[sample * 3 + channel] = 255
-				land_types[material] = true
-			if not bounds.has_point(tile):
-				continue
-			var local := tile - bounds.position
-			if cobblestone:
-				ground.set_cell(local, Tiles.COBBLESTONE_SOURCE, Tiles.cobblestone_tile(tile, city_path))
-			elif has_coast_art and Tiles.COAST_SWATCHES.has(material):
-				ground.set_cell(local, Tiles.COAST_SOURCE, Tiles.coast_tile(material, tile))
-			else:
-				ground.set_cell(local, 0, Vector2i(value % Terrain.VARIANTS, material))
-			var feature := -1 if street else terrain.feature_at(tile, material)
-			if feature >= 0:
-				features.set_cell(local, 1, Vector2i(feature, 0))
-	var has_shore := has_wet_sand and has_other_ground
-	var has_outer_shoal := has_deep_water and has_shallow_water
-	shore_transitions.visible = has_coast_art and (has_shore or has_outer_shoal or land_types.size() >= 2)
+	shore_transitions.visible = terrain_window.paint(terrain, town, ground, features, bounds, previous)
 	if shore_transitions.visible:
-		var coverage := Image.create_from_data(padded.size.x, padded.size.y, false, Image.FORMAT_RGB8, samples)
-		var ground_coverage := Image.create_from_data(padded.size.x, padded.size.y, false, Image.FORMAT_RGB8, land_samples)
-		shore_material.set_shader_parameter("shore_samples", ImageTexture.create_from_image(coverage))
-		shore_material.set_shader_parameter("land_samples", ImageTexture.create_from_image(ground_coverage))
-		shore_material.set_shader_parameter("sample_origin", Vector2(padded.position))
+		terrain_window.upload(shore_material, &"shore_samples", terrain_window.shore)
+		terrain_window.upload(shore_material, &"land_samples", terrain_window.land)
+		shore_material.set_shader_parameter("sample_origin", Vector2(bounds.position - Vector2i.ONE))
+
+func heading_font_size(font: Font, title: String, available: float) -> int:
+	var points := 24 if size.x < 760 else 26
+	while points > 16 and font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x > available:
+		points -= 1
+	return points
 
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
@@ -1310,13 +1546,32 @@ func _draw() -> void:
 	if city >= 0:
 		heading = CoastalTown.CITY_NAMES[city]
 	elif hero.visible and town != null and hero_position.y < CoastalTown.GATE.y:
-		heading = "Окрестности городов"
+		heading = CoastalTown.REGION_NAME
+		if hero_position.distance_to(CoastalTown.SECT_GATE) <= 15.0:
+			heading = CoastalTown.SECT_NAME
+		elif hero_position.distance_to(CoastalTown.CRIMSON_COURT) <= 17.0:
+			heading = CoastalTown.CRIMSON_NAME
+		elif CoastalTown.VILLAGE_BOUNDS.has_point(hero_position):
+			heading = CoastalTown.VILLAGE_NAME
+		elif hero_position.distance_to(CoastalTown.RUINS) <= 9.0:
+			heading = "Руины у развилки"
+	if hero.visible and landscape != null and city < 0:
+		for site in Landscape.SITES:
+			if hero_position.distance_squared_to(site.point) <= 100.0:
+				heading = site.name
+				break
+	if mountain_view.visible and mountain_view.cave >= 0:
+		heading = Mountains.NAMES[mountain_view.cave]
 	var heading_width := facing_button.position.x - 40 if facing_button.visible else back.position.x - 40
-	var heading_font := 24 if size.x < 760 else 26
+	var heading_font := heading_font_size(font, heading, heading_width)
 	draw_string(font, Vector2(30, 45), heading, HORIZONTAL_ALIGNMENT_LEFT, heading_width, heading_font, INK)
 	var pixels := display_tile()
-	var location := "%.3f / %.3f км    ·    1 тайл = 1 м" % [center.x / 1000.0, center.y / 1000.0]
-	location += "    ·    " + simulation.clock_text()
+	var location_point := Mountains.surface(hero_position) if hero.visible else center
+	var coordinates := "%.3f / %.3f км" % [location_point.x / 1000.0, location_point.y / 1000.0]
+	map_button.tooltip_text = coordinates
+	var location := simulation.clock_text()
+	if not hero.visible or not map_button.visible:
+		location = coordinates + "    ·    " + location
 	if city >= 0:
 		location += "    ·    Жители %d / %d" % [simulation.city_population(city), simulation.CITY_CAPACITIES[city]]
 	elif hero.visible and town != null and hero_position.y > CoastalTown.GATE.y:
@@ -1351,9 +1606,13 @@ func _draw() -> void:
 func world_interaction_hint() -> String:
 	if town == null:
 		return ""
+	var mountain := simulation.mountain_hint()
+	if not mountain.is_empty() or simulation.current_cave() >= 0:
+		return mountain
+	var keeper := simulation.portal_keeper_at(hero_position)
+	if keeper != null:
+		return "управляющий порталом · " + keeper.person_name
 	for city in town.portals.size():
-		if town.portals[city].distance_to(hero_position) <= simulation.REACH:
-			return "портал в " + CoastalTown.CITY_NAMES[1 - city]
 		if town.arenas[city].grow(1.0).has_point(hero_position) and simulation.duel_opponent == null:
 			return "вызвать на дуэль"
 	for marker in field_markers.markers:
@@ -1361,9 +1620,12 @@ func world_interaction_hint() -> String:
 		if point.distance_to(hero_position) > simulation.REACH:
 			continue
 		match marker.type:
+			"sect":
+				if not prefer_sect_conversation(nearby_resident):
+					return "прочитать надпись у ворот секты"
 			"corpse":
 				if marker.lootable:
-					return "обыскать"
+					return "обыскать погибшего ученика" if marker.get("disciple", false) else "обыскать"
 			"loot": return "подобрать добычу"
 			"herb": return "собрать растение"
 	return ""

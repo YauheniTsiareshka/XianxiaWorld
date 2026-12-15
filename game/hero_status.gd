@@ -5,6 +5,7 @@ const HudStyle = preload("res://hud_dock.gd")
 
 var portrait := TextureRect.new()
 var stage := Label.new()
+var wound := Label.new()
 var health_value := Label.new()
 var qi_value := Label.new()
 var health_bar := ProgressBar.new()
@@ -51,6 +52,11 @@ func _ready() -> void:
 	body.add_theme_constant_override("separation", 3)
 	add_meter("Здоровье", health_value, health_bar, Color("d76c60"))
 	add_meter("Ци", qi_value, qi_bar, Color("62c8df"))
+	wound.add_theme_font_size_override("font_size", 12)
+	wound.add_theme_color_override("font_color", Color("ffb48a"))
+	wound.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wound.hide()
+	body.add_child(wound)
 
 func default_position() -> Vector2:
 	return workspace.position + Vector2(12, 12)
@@ -92,6 +98,9 @@ func meter_style(tint: Color) -> StyleBoxFlat:
 	return style
 
 func refresh(hero: Cultivation) -> void:
+	wound.visible = hero.injured
+	if hero.injured:
+		wound.text = hero.injury.description().replace(" · ", "\n")
 	stage.text = hero.title() if hero.active_manual >= 0 else "Без техники"
 	health_bar.max_value = hero.max_hp()
 	health_bar.value = hero.hp

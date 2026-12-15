@@ -3,10 +3,15 @@ extends RefCounted
 const Town = preload("res://region17_town.gd")
 const Cultivation = preload("res://cultivation_state.gd")
 const Snapshot = preload("res://snapshot_fields.gd")
+const Memory = preload("res://hero_memory.gd")
+const Mountains = preload("res://mountain_sites.gd")
 const BeastLoot = preload("res://beast_loot.gd")
 const Market = preload("res://region_market.gd")
+const Merits = preload("res://sect_merits.gd")
 const MORTAL := "Не культивирует"
 const MORTAL_MAX_HP := 100.0
+const MEAL := 1
+const SUPPLIES := 2
 const BEGINNER := "Сбор ци · начальная ступень"
 const CORE := "Формирование ядра"
 const LORD_PRACTICE_HOURS := Vector2(21.0, 4.0)
@@ -27,17 +32,29 @@ const SAVE_FIELDS := [
 	"scrolls", "breakthrough_pills", "medicines", "herbs", "contract_city", "paid_guard",
 	"managed", "task", "path", "path_index", "last_income_at", "den_order",
 ]
-const INVENTORY_SIZES := {"scrolls": 3, "breakthrough_pills": 2, "medicines": 4, "herbs": 4}
+const INVENTORY_SIZES := {"breakthrough_pills": 4, "medicines": Market.INSIGHT + 1, "herbs": 4}
 
 var person_name: String
 var role: String
+const Contract = preload("res://lord_contract.gd")
+var oath := Contract.new()
 var personality: String
 var stage: String:
 	get:
 		return cultivation.title() if cultivation != null else MORTAL
 var cultivation: Cultivation
+var traits := Cultivation.Traits.new()
+var admission := preload("res://sect_admission.gd").new()
+var merits: Merits
 var practice_hours := Vector2.ZERO
 var meditating := false
+# Elapsed seconds waiting for the next off-screen update.
+var pending_practice := 0.0
+var pending_walk := 0.0
+var practice_point := Vector2.INF
+var practice_bonus := 0.0
+var indexed_point := Vector2.INF
+var room_point := Vector2.INF
 var activity := ""
 var point: Vector2
 var room: int
@@ -61,6 +78,7 @@ var visits := {}
 var pause_activity := ""
 var departure_hour := -1.0
 var last_trip_day := -1
+var last_forage_day := -1
 var on_trip := false
 var alive := true
 var home_city := -1
@@ -69,23 +87,35 @@ var office: StringName
 var faction: StringName
 var silver := 0
 var mortal_health := MORTAL_MAX_HP
-var scrolls := PackedInt32Array([0, 0, 0])
-var breakthrough_pills := PackedInt32Array([0, 0])
-var medicines := PackedInt32Array([0, 0, 0, 0])
+var mortal_injury := Cultivation.Injury.new()
+
+func injury() -> Cultivation.Injury:
+	return mortal_injury if cultivation == null else cultivation.injury
+var scrolls := Cultivation.empty_scrolls()
+var breakthrough_pills := PackedInt32Array([0, 0, 0, 0])
+var medicines := PackedInt32Array([0, 0, 0, 0, 0])
 var herbs := PackedInt32Array([0, 0, 0, 0])
+var known_caves := 0
+var mountain_id := -1
+var last_mountain_day := -1
+var last_star_day := -1
+var spirit_herbs := Mountains.empty_stock()
 var beast_materials := BeastLoot.empty()
 var hunt_target := -1
 var hunt_until := 0.0
 var hunt_home := Vector2.INF
 var contract_city := -1
-var contract_kind := Market.Job.COMMON
+var contract_kind := Market.Job.LEAF
 var shift_ends_at := 0.0
+var daily_needs := 0
 var paid_guard := false
 var guard_defending := false
 var managed := false
 var task: StringName
 var merchant_destination := -1
 var merchant_duty_charged := false
+var merchant_robbed := false
+var memory := Memory.new()
 var leaving_south_gate := false
 var path := PackedVector2Array()
 var path_index := 0
@@ -97,6 +127,7 @@ var walk_detour := PackedVector2Array()
 var walk_detour_left := 0.0
 var walk_detour_attempts := 0
 var last_income_at := 0.0
+var migration_day := -10
 var den_order := -1
 var rival: RefCounted:
 	get:
@@ -108,12 +139,15 @@ var rival_reference: WeakRef
 func _init(person: String, occupation: String, character: String, location: Vector2, frame: int,
 		building := -1, cultivation := MORTAL, colors := Color.WHITE) -> void:
 	person_name = person
+	traits.assign_resident(person)
 	role = occupation
 	personality = character
 	if cultivation == BEGINNER:
 		self.cultivation = Cultivation.new()
 	elif cultivation == CORE:
 		self.cultivation = Cultivation.new(21)
+	if self.cultivation != null:
+		self.cultivation.traits = traits
 	point = location
 	room = building
 	home_room = building
@@ -121,11 +155,26 @@ func _init(person: String, occupation: String, character: String, location: Vect
 	tint = colors
 
 func is_trading_post_keeper() -> bool:
-	return alive and home_room in [Town.TRADE, Town.BLACK_TRADE] and room == home_room
+	return alive and home_room in [Town.TRADE, Town.BLACK_TRADE, Town.JADE_TRADE] and room == home_room
 
 func save_state() -> Dictionary:
 	var saved := Snapshot.capture(self, SAVE_FIELDS)
+	if oath.city >= 0:
+		saved.oath = oath.save_state()
+	if admission.branch >= 0:
+		saved.admission = admission.save_state()
+	if merits != null:
+		saved.merits = merits.save_state()
 	saved.cultivation = cultivation.save_state() if cultivation != null else null
+	if cultivation == null:
+		saved.traits = traits.save_state()
+		saved.mortal_injury = mortal_injury.save_state()
+	if known_caves != 0 or last_mountain_day >= 0 or last_star_day >= 0:
+		saved.last_star_day = last_star_day
+		saved.known_caves = known_caves
+		saved.mountain_id = mountain_id
+		saved.last_mountain_day = last_mountain_day
+	saved.spirit_herbs = spirit_herbs.duplicate()
 	saved.beast_materials = beast_materials.duplicate()
 	saved.hunt_target = hunt_target
 	saved.hunt_until = hunt_until
@@ -133,13 +182,74 @@ func save_state() -> Dictionary:
 	saved.guard_defending = guard_defending
 	saved.leaving_south_gate = leaving_south_gate
 	saved.contract_kind = contract_kind
+	if last_forage_day >= 0:
+		saved.last_forage_day = last_forage_day
 	saved.shift_ends_at = shift_ends_at
+	if pending_practice > 0.0:
+		saved.pending_practice = pending_practice
+	if pending_walk > 0.0:
+		saved.pending_walk = pending_walk
+	if daily_needs != 0:
+		saved.daily_needs = daily_needs
+	if migration_day >= 0:
+		saved.migration_day = migration_day
 	saved.merchant_destination = merchant_destination
 	saved.merchant_duty_charged = merchant_duty_charged
+	if merchant_robbed:
+		saved.merchant_robbed = true
+	if memory.visits > 0 or memory.ferry != Memory.Ferry.NONE:
+		saved.memory = memory.save_state()
 	return saved
 
-func restore_state(data: Variant) -> bool:
+func restore_state(data: Variant, day := 2147483647) -> bool:
+	data = Market.expand_medicines(Cultivation.expand_scrolls(data))
 	if not Snapshot.valid(self, data, SAVE_FIELDS) or not valid_saved_fields(data):
+		return false
+	var restored_memory := Memory.new()
+	var restored_admission := preload("res://sect_admission.gd").new()
+	if data.has("admission") and not restored_admission.restore_state(data.admission):
+		return false
+	if restored_admission.joined and data.faction != restored_admission.sect_name():
+		return false
+	if restored_admission.joined and restored_admission.crimson() and (data.office not in [&"crimson_pupil", &"crimson_scout", &"crimson_elder", &"crimson_head"] or data.home_city != -1):
+		return false
+	if restored_admission.pending() != (data.task == &"sect_trial"):
+		return false
+	var restored_merits: Merits
+	if data.faction == Town.SECT_NAME and (data.office == &"disciple" or (data.office in [&"elder", &"sect_head"] and data.has("merits"))):
+		restored_merits = Merits.new()
+		if data.has("merits") and not restored_merits.restore_state(data.merits, day):
+			return false
+	elif data.has("merits"):
+		return false
+	if data.has("memory") and not restored_memory.restore_state(data.memory):
+		return false
+	var known: Variant = data.get("known_caves", 0)
+	var mountain: Variant = data.get("mountain_id", -1)
+	var departed: Variant = data.get("last_mountain_day", -1)
+	var searched: Variant = data.get("last_star_day", -1)
+	if not searched is int or searched < -1 or searched > day:
+		return false
+	if not known is int or known < 0 or known >= (1 << Mountains.DOORS.size()):
+		return false
+	if not departed is int or departed < -1 or departed > day:
+		return false
+	if not mountain is int or mountain < -1 or mountain >= Mountains.DOORS.size():
+		return false
+	if (mountain >= 0) != (data.task in Mountains.VISIT_TASKS):
+		return false
+	if mountain >= 0:
+		if (departed < 0 and searched < 0) or data.cultivation == null or (data.home_city < 0 and data.office not in [&"disciple", &"elder", &"mentor", &"sect_head"]):
+			return false
+		var indoor: bool = data.task in Mountains.INDOOR_TASKS
+		if Mountains.cave_at(data.point) != (mountain if indoor else -1):
+			return false
+		if indoor and ((known & (1 << mountain)) == 0 or not data.path.is_empty()):
+			return false
+		if not finite_number(data.pause) or data.pause < 0 or data.pause > Mountains.PRACTICE_TIME:
+			return false
+	var plants: Variant = data.get("spirit_herbs", Mountains.empty_stock())
+	if not valid_stack(plants, Mountains.HERBS.size()):
 		return false
 	var materials: Variant = BeastLoot.restore_stack(data.get("beast_materials", BeastLoot.empty()))
 	var target_id: Variant = data.get("hunt_target", -1)
@@ -147,10 +257,27 @@ func restore_state(data: Variant) -> bool:
 	var home: Variant = data.get("hunt_home", Vector2.INF)
 	var defending: Variant = data.get("guard_defending", false)
 	var leaving_gate: Variant = data.get("leaving_south_gate", false)
+	var gathered: Variant = data.get("last_forage_day", -1)
+	if not gathered is int or gathered < -1 or gathered > day:
+		return false
 	var saved_job: Variant = data.get("contract_kind", Market.default_saved_job(data.contract_city))
 	var shift_end: Variant = data.get("shift_ends_at", 0.0)
+	var practice_time: Variant = data.get("pending_practice", 0.0)
+	var walk_time: Variant = data.get("pending_walk", 0.0)
+	if not finite_number(practice_time) or practice_time < 0.0 or practice_time >= 0.5:
+		return false
+	if not finite_number(walk_time) or walk_time < 0.0 or walk_time >= 0.125:
+		return false
+	if practice_time > 0.0 and (data.cultivation == null or walk_time > 0.0):
+		return false
+	var moved: Variant = data.get("migration_day", -10)
+	if not moved is int or moved < -10 or moved > day:
+		return false
 	var destination: Variant = data.get("merchant_destination", -1)
 	var duty_charged: Variant = data.get("merchant_duty_charged", false)
+	var robbed: Variant = data.get("merchant_robbed", false)
+	if not robbed is bool or (robbed and data.task != &"merchant"):
+		return false
 	if materials == null or not target_id is int or target_id < -1:
 		return false
 	if not finite_number(deadline) or deadline < 0.0:
@@ -159,18 +286,46 @@ func restore_state(data: Variant) -> bool:
 		return false
 	if not defending is bool or not leaving_gate is bool:
 		return false
-	if not saved_job is int or saved_job < Market.Job.COMMON or saved_job > Market.Job.LEGACY:
+	if not Market.valid_saved_job(data.contract_city, saved_job):
 		return false
 	if not finite_number(shift_end) or shift_end < 0:
 		return false
-	if not destination is int or destination < -1 or destination > 1 or not duty_charged is bool:
+	var needs: Variant = data.get("daily_needs", 0)
+	if not needs is int or needs < 0 or needs > (MEAL | SUPPLIES):
+		return false
+	if data.task == &"craft" and (shift_end <= 0 or data.home_city < 0 or not data.managed):
+		return false
+	if not destination is int or destination < -1 or destination >= Town.CITY_NAMES.size() or not duty_charged is bool:
 		return false
 	var restored_cultivation: Cultivation
+	var restored_traits := Cultivation.Traits.new()
+	restored_traits.assign_resident(data.person_name)
 	if data.cultivation != null:
 		restored_cultivation = Cultivation.new()
-		if not restored_cultivation.restore_state(data.cultivation):
+		restored_cultivation.traits = restored_traits
+		if not restored_cultivation.restore_state(data.cultivation) or restored_cultivation.insight_day > day:
 			return false
+	elif data.has("traits") and not restored_traits.restore_state(data.traits):
+		return false
+	mortal_injury = Cultivation.Injury.new()
+	if data.has("mortal_injury") and not mortal_injury.restore_state(data.mortal_injury):
+		return false
+	var agreement := Contract.new()
+	if not agreement.restore(data.get("oath", {}), day):
+		return false
+	if restored_admission.joined and (restored_cultivation == null or restored_cultivation.manual_levels[restored_admission.branch] == 0):
+		return false
+	if agreement.city >= 0 and (restored_cultivation == null or restored_cultivation.manual_levels[agreement.book] == 0):
+		return false
+	if agreement.serving() and data.alive and (not data.paid_guard or data.home_city != agreement.city):
+		return false
+	oath = agreement
 	Snapshot.apply(self, data, SAVE_FIELDS)
+	known_caves = known
+	mountain_id = mountain
+	last_mountain_day = departed
+	last_star_day = searched
+	spirit_herbs = plants.duplicate()
 	beast_materials = materials
 	hunt_target = target_id
 	hunt_until = deadline
@@ -178,10 +333,23 @@ func restore_state(data: Variant) -> bool:
 	guard_defending = defending
 	leaving_south_gate = leaving_gate
 	contract_kind = saved_job
+	last_forage_day = gathered
 	shift_ends_at = shift_end
+	pending_practice = practice_time
+	pending_walk = walk_time
+	practice_point = Vector2.INF
+	daily_needs = needs
+	migration_day = moved
 	merchant_destination = destination
 	merchant_duty_charged = duty_charged
+	merchant_robbed = robbed
+	memory = restored_memory
+	admission = restored_admission
+	merits = restored_merits
+	if merits != null and merits.inner() and office == &"disciple":
+		role = merits.title()
 	cultivation = restored_cultivation
+	traits = restored_traits
 	rival = null
 	reset_walk_recovery()
 	return true
@@ -191,6 +359,8 @@ static func valid_saved_fields(data: Dictionary) -> bool:
 		for position: Vector2 in data[key]:
 			if not position.is_finite():
 				return false
+	if not valid_stack(data.get("scrolls"), Cultivation.MANUALS.size()):
+		return false
 	for field in INVENTORY_SIZES:
 		if not valid_stack(data.get(field), INVENTORY_SIZES[field]):
 			return false
@@ -203,9 +373,9 @@ static func valid_saved_fields(data: Dictionary) -> bool:
 		return false
 	if data.room < -1 or data.home_room < -1 or data.den_order < -1 or data.last_trip_day < -1:
 		return false
-	if data.home_city < -1 or data.home_city > 1 or data.market_city < 0 or data.market_city > 1:
+	if data.home_city < -1 or data.home_city >= Town.CITY_NAMES.size() or data.market_city < 0 or data.market_city >= Town.CITY_NAMES.size():
 		return false
-	if data.contract_city < -1 or data.contract_city > 1 or data.silver < 0 or data.mortal_health < 0:
+	if data.contract_city < -1 or data.contract_city >= Town.CITY_NAMES.size() or data.silver < 0 or data.mortal_health < 0:
 		return false
 	if data.next_stop < 0 or (not data.route.is_empty() and data.next_stop >= data.route.size()):
 		return false
@@ -282,6 +452,33 @@ static func populate() -> Array:
 				resident.visits = {2: [6.0, "Проверяет дерево и крепления возле ворот"]}
 	return people
 
+func training_ability() -> int:
+	var c := cultivation
+	if c == null or c.active_manual < 0 or c.injured or c.hp <= 0 or c.breaking_through() or c.can_gain_knowledge():
+		return -1
+	var chosen := -1
+	var lowest := Cultivation.MAX_ABILITY_MASTERY
+	for kind in [Cultivation.AbilityType.ATTACK, Cultivation.AbilityType.DEFENCE]:
+		var id := Cultivation.ability_id(c.combat_manual(), kind)
+		if c.knows_ability(id) and c.ability_mastery(id) < lowest:
+			lowest = c.ability_mastery(id)
+			chosen = id
+	return chosen
+
+func practice_activity(fallback: String) -> String:
+	var id := training_ability()
+	if id < 0:
+		return fallback
+	var kind := "атаку" if Cultivation.ability_kind(id) == Cultivation.AbilityType.ATTACK else "защиту"
+	return "Тренирует %s · %s" % [kind, Cultivation.ability_definition(id).name]
+
+func practice(days: float, terrain_bonus: float) -> void:
+	var id := training_ability()
+	if id < 0:
+		cultivation.practice(days, 1.0, terrain_bonus)
+	else:
+		cultivation.practice_ability(id, days, 1.0, terrain_bonus)
+
 func advance(delta: float, hour: float, days: float, day: int, terrain_bonus := 0.0, steer := Callable()) -> void:
 	moving = false
 	meditating = cultivation != null and practice_hours.x != practice_hours.y and fposmod(
@@ -289,8 +486,8 @@ func advance(delta: float, hour: float, days: float, day: int, terrain_bonus := 
 	) < fposmod(practice_hours.y - practice_hours.x, 24.0)
 	if meditating:
 		reset_walk_recovery()
-		activity = "Медитирует"
-		cultivation.practice(days, 1.0, terrain_bonus)
+		activity = practice_activity("Медитирует")
+		practice(days, terrain_bonus)
 		return
 	activity = occupation_at(hour)
 	if route.is_empty():
@@ -361,13 +558,16 @@ func show_hit(source: Vector2, time: float) -> void:
 func begin_cultivation(index: int) -> void:
 	if cultivation == null:
 		cultivation = Cultivation.new(1, 1.0, false)
+		cultivation.traits = traits
+		cultivation.injury = mortal_injury
+		cultivation.qi = minf(cultivation.qi, cultivation.max_qi())
 	cultivation.learn_manual(index)
 
 func health() -> float:
 	return mortal_health if cultivation == null else cultivation.hp
 
 func strength() -> float:
-	return 18.0 if cultivation == null else cultivation.attack()
+	return 18.0 * mortal_injury.capacity_multiplier() if cultivation == null else cultivation.attack()
 
 func pose_index(allow_walking: bool) -> int:
 	var row := Facing.EAST if facing == Facing.WEST else facing
