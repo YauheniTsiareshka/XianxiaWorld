@@ -64,7 +64,7 @@ func check_factions(view) -> String:
 	var map: Minimap = view.minimap
 	var factions: Factions = society.factions
 	var north = society.living.filter(func(p): return Factions.of(p) == Factions.CRIMSON)
-	if north.size() != 6 or factions.hero != Factions.NONE:
+	if north.size() != 7 or factions.hero != Factions.NONE:
 		return "New arrivals must be independent"
 	for i in 4:
 		if not factions.enemies(i, Factions.CRIMSON) or not factions.enemies(Factions.CRIMSON, i):
@@ -102,12 +102,13 @@ func check_factions(view) -> String:
 	society.index_gate_traffic()
 	sim.hero_point = brewer.point
 	sim.silver = 16000
-	var before: int = brewer.medicines[4]
-	if not sim.crimson_trade(brewer, 4) or brewer.medicines[4] != before - 1 or sim.silver != 15840:
+	var bank: Dictionary = society.economy.books[Factions.CRIMSON]
+	var before: int = bank.pills[4]
+	if not sim.crimson_trade(brewer, 4) or bank.pills[4] != before - 1 or brewer.medicines[4] != 0 or sim.silver != 15840:
 		return "Pills must change hands"
-	var roots: int = brewer.herbs[2]
-	Factions.brew(brewer, 2, society.rng)
-	if brewer.herbs[2] != roots - 1:
+	var roots: int = bank.herbs[2]
+	society.economy.brew(society,brewer,bank,2)
+	if bank.herbs[2] != roots - 1:
 		return "Brewing must consume ingredients"
 	sim.hero_point = head.point
 	if not sim.crimson_trade(head, -1) or sim.crimson_trade(head, -1) or sim.scrolls[Cultivation.CRIMSON] != 1:

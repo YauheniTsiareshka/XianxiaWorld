@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Духовные звери · Сравнение форм</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f2e7;color:#193e37;font:18px/1.5 system-ui,sans-serif}
+main{width:min(1180px,96%);margin:28px auto}h1{font:normal clamp(31px,4.5vw,55px)/1.1 Georgia,serif;margin:10px 0}
+p{margin:12px 0}.top{font-size:15px;letter-spacing:2px;color:#86571d;font-weight:650}
+.controls,fieldset{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0;padding:0;border:0}
+.controls{gap:16px;margin:18px 0}
+button,select{font:inherit;font-weight:550;border:1px solid #93afa1;color:inherit;background:#fffdf6;padding:8px 14px;border-radius:8px;cursor:pointer}
+button[aria-pressed=true]{color:white;background:#176453;border-color:#176453}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #be7445;outline-offset:3px}
+input{accent-color:#176453;width:19px;height:19px;vertical-align:middle}
+.scroll{overflow-x:auto;border-radius:14px}
+.board{background:#112e2b;color:#f8eed5;display:grid;grid-template-columns:repeat(3,minmax(240px,1fr));min-width:720px}
+.col{background:#1d443d;text-align:center;padding:11px 6px;font-weight:650;color:#ffdd9c;border-bottom:1px solid #54716a}
+article{border-right:1px solid #395c53;border-bottom:1px solid #395c53;text-align:center;padding:0 6px 12px;
+background:radial-gradient(ellipse at 50% 62%,#29544a55,transparent 70%)}
+article:nth-child(3n){border-right:0}
+canvas{display:block;width:100%;height:clamp(143px,14vw,194px)}
+article b{font-size:19px;display:block;font-weight:600;line-height:1.25}
+article div{font-variant-numeric:tabular-nums;color:#b8e4d4;font-size:17px}
+footer{padding:10px 0 25px}a{color:#116550}#err{color:#a03928}
+</style></head>
+<body><main>
+<div class="top">ОБЛАСТЬ ЖУРАВЛЯ &nbsp; / &nbsp; БЕСТИАРИЙ</div>
+<h1>Духовные звери</h1>
+<p>У каждой формы теперь своя внешность. Сравни три формы в движении или останови анимацию. Спереди хорошо видно, как у лисицы раскрывается веер из девяти хвостов.</p>
+<div class="controls">
+<fieldset aria-label="Действие"><button data-pose="0" aria-pressed="false">Покой</button>
+<button data-pose="1" aria-pressed="true">Ходьба</button><button data-pose="2" aria-pressed="false">Удар</button></fieldset>
+<select id="direction" aria-label="Направление"><option value="east">Вправо</option><option value="west">Влево</option><option selected value="south">К нам</option><option value="north">От нас</option></select>
+<button id="pause">Пауза</button>
+<label><input id="equal" type="checkbox"> Приблизить детёнышей</label></div>
+<div id="err" role="alert"></div>
+<div class="scroll"><div class="board">
+<div class="col">Детёныш · 0</div><div class="col">Первая эволюция · 40</div><div class="col">Высшая форма · 125</div>
+</div></div>
+<footer><p>Числа сверху показывают пороги силы духа. Под именами указаны базовая прибавка к совместному удару и бонус к скорости ходьбы хозяина. Урон от связи, мануала и реликвии добавляется отдельно.</p>
+<p>Кадры загружаются из папки игры. Для удобства сравнения удар повторяется чаще, чем в бою. Сам зверь может помочь в бою раз в три секунды.</p>
+<a href="spirit-ranges-200.html">Итоги 200 суток в дикой природе</a></footer>
+</main><script>
+const data=[
+ ['wolf',59,70,5,'Волчонок','Лунный волк','Волк небесной охоты'],
+ ['bear',52,95,3,'Медвежонок','Каменный медведь','Хранитель гор'],
+ ['fox',66,45,9,'Лисёнок','Духовная лисица','Девятихвостая лисица']
+]
+const $=s=>document.querySelector(s), sheets={}, views=[]
+let pose=1, time=0, last=performance.now(), paused=matchMedia('(prefers-reduced-motion: reduce)').matches
+const evolved=['moon-wolf','astral-wolf','stone-bear','jade-bear','spirit-fox','nine-fox']
+for(const [kind,[key,ppm,hit,pace,...names]] of data.entries()){
+ for(const [stage,name] of names.entries()){
+ const file=stage?'spirits/'+evolved[kind*2+stage-1]:key
+ for(const dir of ['east','south','north']){
+  const img=new Image()
+  img.onerror=()=>$('#err').textContent='Не удалось открыть кадры. Открой страницу из папки docs рядом с папкой game.'
+  img.src='../game/art/'+file+'-'+dir+'.png'
+  sheets[file+dir]=img
+ }
+  const box=document.createElement('article')
+  box.innerHTML='<canvas aria-label="'+name+'"></canvas><b>'+name+'</b><div>Удар +'+hit*(stage+1)+' &nbsp; · &nbsp; Скорость +'+(pace+4*stage)+'%</div>'
+  $('.board').append(box)
+  views.push({kind,key,file,ppm:stage?[80,66,83][kind]:ppm,stage,canvas:box.querySelector('canvas')})
+ }
+}
+function draw(v){
+ const {kind,key,ppm,stage,canvas}=v, face=$('#direction').value, dir=face==='west'?'east':face
+ const img=sheets[v.file+dir]
+ if(!img.naturalWidth)return
+ const w=canvas.clientWidth,h=canvas.clientHeight,r=Math.min(devicePixelRatio||1,2)
+ if(canvas.width!==Math.round(w*r)||canvas.height!==Math.round(h*r)){canvas.width=Math.round(w*r);canvas.height=Math.round(h*r)}
+ const c=canvas.getContext('2d')
+ c.setTransform(r,0,0,r,0,0);c.clearRect(0,0,w,h)
+ const age=time%1.35, hit=pose===2&&age<0.48
+ const frame=hit?Math.floor(age*4/0.48):Math.floor(time*(pose===1?(kind===1?8:11):2.8)+kind*1.37)%4
+ const row=hit?2:pose===1?1:0, fw=img.naturalWidth/4, fh=img.naturalHeight/3
+ const px=Math.min(w/5.15,h/3.08), size=$('#equal').checked && !stage?1:0.6+0.2*stage
+ const scale=px*size/ppm, lunge=hit?Math.sin(Math.PI*age/0.48)*px*0.68:0
+ const tint=[137,255,226].map((n,i)=>Math.round(n+([219,176,255][i]-n)*0.36*stage))
+ c.translate(w/2,h*0.73)
+ if(face==='west')c.scale(-1,1)
+ c.translate(dir==='east'?lunge:0,dir==='south'?lunge*0.5:dir==='north'?-lunge*0.5:0)
+ c.drawImage(img,frame*fw,row*fh,fw,fh,-fw*scale/2,-(stage?180:112)*scale,fw*scale,fh*scale)
+ c.globalCompositeOperation='source-atop'
+ c.fillStyle='rgba('+tint.join(',')+',0.13)';c.fillRect(-w,-h,w*2,h*2)
+ c.globalCompositeOperation='destination-over'
+ c.beginPath();c.arc(0,0,0.57*px*size,0,Math.PI*2);c.fillStyle='rgba('+tint.join(',')+',0.22)';c.fill()
+ c.lineWidth=1.5;c.strokeStyle='rgb('+tint.join(',')+')';c.stroke()
+ c.globalCompositeOperation='source-over'
+}
+function tick(t){
+ if(!paused)time+=Math.min(0.1,(t-last)/1000)
+ last=t
+ for(const v of views)draw(v)
+ requestAnimationFrame(tick)
+}
+for(const btn of document.querySelectorAll('[data-pose]'))btn.onclick=()=>{
+ pose=Number(btn.dataset.pose);time=0
+ for(const b of document.querySelectorAll('[data-pose]'))b.setAttribute('aria-pressed',String(btn===b))
+}
+function caption(){$('#pause').textContent=paused?'Продолжить':'Пауза'}
+$('#pause').onclick=()=>{paused=!paused;caption()}
+caption();requestAnimationFrame(tick)
+</script></body></html>

@@ -3,7 +3,7 @@ extends RefCounted
 const Resident = preload("res://town_resident.gd")
 const Town = preload("res://region17_town.gd")
 const SHIFTS := [&"portal_first", &"portal_second"]
-const NAMES := [["Лян Су", "Тан Жун"], ["Цяо Шань", "Юй Линь"], ["Сунь Жун", "Ло Цзин"]]
+static var NAMES := Town.Roster.city_values("keepers")
 const METERS_PER_UNIT := 200.0
 const SILVER_PER_UNIT := 20
 
@@ -79,7 +79,9 @@ func distance(origin: int, destination: int) -> float:
 	return length
 
 func fare(origin: int, destination: int) -> int:
-	var meters := distance(origin, destination)
+	return distance_fare(distance(origin, destination))
+
+static func distance_fare(meters:float) -> int:
 	# Multiples of 20 keep the 90/5/5 split exact in whole silver.
 	return SILVER_PER_UNIT * maxi(1, roundi(meters / METERS_PER_UNIT)) if meters > 0 else 0
 

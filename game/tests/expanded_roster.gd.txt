@@ -1,0 +1,22 @@
+extends RefCounted
+
+const Base = preload("res://default_settlements.gd")
+const CITIES := [
+	Base.CITIES[0], Base.CITIES[1], Base.CITIES[2],
+	{"key":"copper", "name":"Медный Журавль", "from":"Медного Журавля", "color":Color("d69167"),
+		"capacity":75, "treasury":3200, "funds":4100, "smith":"Ма Гун", "keepers":["Лэй Бо","Лэй Лин"],
+		"portal":Vector2(24150,84850), "post":Vector2(24150,84912), "work":"Плавит медь", "market":2, "mine":2,
+		"tavern":"Таверна «Медная чаша»", "staff":["Ма Юй","Ма Чжи","Ма Вэнь","Ма Хэ"]},
+	{"key":"silver", "name":"Серебряный Журавль", "from":"Серебряного Журавля", "color":Color("b8c5db"),
+		"capacity":65, "treasury":2350, "funds":3800, "smith":"Хэ Син", "keepers":["Тао Нин","Тао Юй"],
+		"portal":Vector2(24920,85020), "post":Vector2(24920,85082), "work":"Ткёт шёлк", "market":1, "mine":1,
+		"tavern":"Таверна «Шёлковый путь»", "staff":["Хэ Фэн","Хэ И","Гао Бо","Гао Жун"]},
+]
+const SECTS := [
+	Base.SECTS[0], Base.SECTS[1],
+	{"key":"cloud", "name":"Секта Облачного Пути", "court":Vector2(24200,84730), "silver":9000, "mine":3,
+		"manuals":[5], "color":Color("86ccf1"), "founders":[
+			["Юй Чжан",&"sect_head",25,Vector2(0,-5)],["Юй Чэнь",&"mentor",16,Vector2(4,4)],
+			["Юй Бо",&"smith",12,Vector2(-5,3)],["Юй Вэй",&"disciple",9,Vector2(3,-2)],
+			["Юй Хун",&"disciple",7,Vector2(-3,4)],["Юй Мэй",&"disciple",8,Vector2(4,7)]]},
+]

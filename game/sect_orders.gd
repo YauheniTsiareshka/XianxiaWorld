@@ -8,7 +8,7 @@ const Merits = preload("res://sect_merits.gd")
 const MAX_PARTY := 3
 const INFLUENCE_GAIN := 10
 const INFLUENCE_LIMIT := 100
-var influence := PackedInt32Array([0, 0, 0])
+var influence := Town.Roster.ints(Town.Roster.CITY_COUNT)
 
 # One posting per named gang, even when several cities petition the head.
 # The disciple's existing merit book is the only record of ownership.

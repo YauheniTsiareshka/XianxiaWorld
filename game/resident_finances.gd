@@ -6,7 +6,7 @@ const Cultivation = preload("res://cultivation_state.gd")
 const CITY := Market.FOUNDATION_PILL_CITY
 const SAVE_FROM_LEVEL := 8
 const NONE := -1
-const CALCULATING := "Предприимчивый и расчётливый."
+const CALCULATING := Resident.Training.CALCULATING
 
 static func plans_early(person: Resident) -> bool:
 	var c := person.cultivation
@@ -32,7 +32,7 @@ static func owned_for_rank(person: Resident, required: int) -> int:
 				return i
 	return NONE
 
-static func goal(person: Resident) -> int:
+static func cultivation_goal(person: Resident) -> int:
 	var c := person.cultivation
 	if c == null or c.active_manual < 0:
 		return NONE
@@ -50,13 +50,50 @@ static func goal(person: Resident) -> int:
 		return NONE
 	return Market.Item.FOUNDATION_PILL if stage == 0 else Market.Item.CORE_PILL
 
+static func goal(person: Resident, market: Market = null) -> int:
+	var advancement := cultivation_goal(person)
+	var c := person.cultivation
+	if not person.life.needs_pill(c):
+		return advancement
+	if c != null and c.ready_for_pill():
+		# An owned or immediately affordable breakthrough pill takes priority.
+		if c.pills[c.realm()] > 0 or person.breakthrough_pills[c.realm()] > 0:
+			return NONE
+		if advancement != NONE and (market == null or market.can_buy(CITY, Market.CATALOG[advancement].id, person.silver)):
+			return advancement
+	var saving := NONE
+	for i: int in person.life.preference(c):
+		if person.life.gain(i, c) <= 0:
+			continue
+		if person.life.goods[i] > 0:
+			return NONE
+		var item := Market.LIFE_FIRST + i
+		if saving == NONE or item < saving:
+			saving = item
+		if market != null and person.silver >= Market.CATALOG[item].price and seller_city(person, market, item) >= 0:
+			return item
+	return saving if saving != NONE else advancement
+
+static func seller_city(person: Resident, market: Market, item: int) -> int:
+	if item < Market.LIFE_FIRST:
+		return CITY
+	for city in [person.home_city, CITY, 0, 2]:
+		if Market.valid_city(city) and market.stock[city][item] > 0 and (not market.staffed or market.artisans[city] != null):
+			return city
+	return NONE
+
 static func reserve(person: Resident, market: Market) -> int:
-	var item := goal(person)
+	var item := goal(person, market)
 	return 0 if item == NONE else market.price_at(CITY, item)
 
 static func purchase(person: Resident, market: Market) -> int:
-	var item := goal(person)
-	if item == NONE or person.cultivation.breaking_through() or person.cultivation.injured:
+	var item := goal(person, market)
+	if item == NONE or (person.cultivation != null and (person.cultivation.breaking_through() or person.cultivation.injured)):
+		return NONE
+	if item >= Market.LIFE_FIRST:
+		var city := seller_city(person, market, item)
+		return item if city >= 0 and market.can_buy(city, Market.CATALOG[item].id, person.silver) else NONE
+	if person.cultivation == null:
 		return NONE
 	if item != Market.Item.ICE_FOUNDATION and not person.cultivation.ready_for_pill():
 		return NONE
@@ -65,15 +102,21 @@ static func purchase(person: Resident, market: Market) -> int:
 	return item
 
 static func describe(person: Resident, market: Market) -> String:
-	var item := goal(person)
+	var item := goal(person, market)
 	if item == NONE:
+		if not person.life.needs_pill(person.cultivation) and person.life.needs_pill(person.cultivation, 0.2):
+			for i in 3:
+				if person.life.gain(i, person.cultivation) > 0:
+					return "Узнаёт цены · %s · %d серебра" % [Market.CATALOG[Market.LIFE_FIRST+i].name, market.price_at(CITY,Market.LIFE_FIRST+i)]
 		if person.cultivation != null and person.cultivation.needs_higher_manual() and alternative(person) == NONE:
 			return person.cultivation.manual_requirement()
 		return ""
 	var price := market.price_at(CITY, item)
 	var status := "Нужно ещё %d" % (price - person.silver)
 	if person.silver >= price:
-		if item != Market.Item.ICE_FOUNDATION and not person.cultivation.ready_for_pill():
+		if item >= Market.LIFE_FIRST:
+			status = "Ищу продление жизни" if seller_city(person, market, item) >= 0 else "Жду поступления"
+		elif item != Market.Item.ICE_FOUNDATION and not person.cultivation.ready_for_pill():
 			status = "Жду готовности к прорыву"
 		elif market.stock[CITY][item] == 0:
 			status = "Жду поступления"

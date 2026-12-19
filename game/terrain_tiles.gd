@@ -19,6 +19,8 @@ const MATERIAL_COLORS := [
 	Color("#254d64"), Color("#438c92"), Color("#c8af7c"), Color("#c3d4d7"),
 	Color("#848490"), Color("#517058"), Color("#789357"), Color("#98a268"),
 	Color("#af9f64"), Color("#bd915e"), Color("#9b8e79"), Color("#527d69"), Color("#5a8653"), Color("#b39a69"),
+	Color("92c9de"), Color("6cabc5"), Color("bca994"), Color("b4c3cb"),
+	Color("50bcb1"), Color("adc2c6"), Color("8792a3"),
 ]
 
 static func create_set() -> TileSet:
@@ -109,11 +111,40 @@ static func draw_feature(image: Image, feature: int) -> void:
 	var origin := Vector2i(feature * FEATURE_PIXELS, 0)
 	oval(image, origin + Vector2i(21, 28), Vector2i(11, 5), Color("#182b2980"))
 	match feature:
+		Terrain.Feature.BIRCH:
+			image.fill_rect(Rect2i(origin+Vector2i(18,12),Vector2i(5,19)),Color("484631"))
+			image.fill_rect(Rect2i(origin+Vector2i(19,15),Vector2i(3,15)),Color("fff5d5"))
+			for j in 4:
+				image.fill_rect(Rect2i(origin+Vector2i(18+j%2*2,21+j*2),Vector2i(2,1)),Color("473b32"))
+			for j in 7:
+				var pos:=origin+Vector2i(20+int(sin(j*2.7)*7),8+(j*7)%13)
+				oval(image,pos,Vector2i(6,7),Color("38573a"))
+				oval(image,pos-Vector2i(1,2),Vector2i(5,5),Color("89ad4e"))
+				oval(image,pos-Vector2i(2,4),Vector2i(3,2),Color("c8d068"))
+		Terrain.Feature.PINE:
+			image.fill_rect(Rect2i(origin+Vector2i(18,20),Vector2i(4,11)),Color("714a32"))
+			for j in 4:
+				for y in range(10-j):
+					var pos:=origin+Vector2i(19-y,16-5*j+y)
+					image.fill_rect(Rect2i(pos,Vector2i(2*y+1,1)),Color("1b4540"))
+					if y<8-j:
+						image.fill_rect(Rect2i(pos,Vector2i(y+1,1)),Color("477657"))
 		Terrain.Feature.TREE:
 			image.fill_rect(Rect2i(origin + Vector2i(18, 19), Vector2i(4, 10)), Color("#4a4733"))
 			oval(image, origin + Vector2i(18, 16), Vector2i(12, 12), Color("#344f3c"))
 			oval(image, origin + Vector2i(15, 13), Vector2i(9, 8), Color("#678453"))
 			oval(image, origin + Vector2i(11, 10), Vector2i(4, 3), Color("#859b64"))
+		Terrain.Feature.FIR:
+			oval(image, origin + Vector2i(21,30), Vector2i(11,4), Color("7393a680"))
+			image.fill_rect(Rect2i(origin + Vector2i(18,21),Vector2i(4,11)),Color("514448"))
+			for layer in 3:
+				var top := 13-layer*6
+				for y in range(14-layer*2):
+					var width := int(y*0.79)
+					var tint := Color("244751") if y >= 10-layer*2 else Color("40716f")
+					image.fill_rect(Rect2i(origin+Vector2i(19-width,top+y),Vector2i(2*width+1,1)),tint)
+					if y < 9-layer*2:
+						image.fill_rect(Rect2i(origin+Vector2i(19-width,top+y),Vector2i(width+1,1)),Color("ecfaff"))
 		Terrain.Feature.PALM:
 			image.fill_rect(Rect2i(origin + Vector2i(18, 17), Vector2i(3, 12)), Color("#7f7150"))
 			for angle in [0.0, 1.05, 2.1, 3.15, 4.2, 5.25]:

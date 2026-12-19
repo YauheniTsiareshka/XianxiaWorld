@@ -55,6 +55,7 @@ var trade_balance := Label.new()
 var trade_notice := Label.new()
 var trade_feedback := ""
 var trade_buttons: Dictionary[int, Button] = {}
+var forge_books: Dictionary[int, Button] = {}
 
 func _ready() -> void:
 	name = "CultivationPanel"
@@ -127,10 +128,15 @@ func _ready() -> void:
 
 	trading_post = add_window(&"trading_post", "Торговый пост", 340, Vector2(-356, -278))
 	trading_post.body.add_child(trade_balance)
+	configure_offer(Button.new(),"Кузница · витрина, заказ и руда",open_ore_market,trading_post.body)
 	for item in Market.HUNT_PRICES:
 		var button := Button.new()
 		configure_offer(button, "", sell_hunt_material.bind(item), trading_post.body)
 		trade_buttons[item] = button
+	for book in Simulation.Cultivation.FORGE_BOOKS:
+		var button := Button.new()
+		configure_offer(button,"",buy_forge_book.bind(book),trading_post.body)
+		forge_books[book] = button
 	trade_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	trading_post.body.add_child(trade_notice)
 
@@ -426,11 +432,12 @@ func refresh_contacts() -> void:
 	var entries := PackedStringArray()
 	for person in people:
 		var memory := person.memory
-		var entry := "%s · %s · %s" % [person.person_name, person.role if person.alive else "Погиб", memory.attitude()]
+		var entry := "%s · %s · %s" % [person.person_name, person.role if person.alive else "Погиб", simulation.society.ties.title(person)]
 		if memory.first_day == memory.last_day:
 			entry += "\nДень %d · Первая встреча" % memory.first_day
 		else:
 			entry += "\nЗнакомы с %d-го дня · Последняя встреча в день %d" % [memory.first_day, memory.last_day]
+		entry += "\n" + simulation.society.ties.description(simulation.society,person)
 		var history := memory.history()
 		if not history.is_empty():
 			entry += "\n" + history
@@ -510,8 +517,12 @@ func refresh_goods(available: bool) -> void:
 		var button: Button = offer_buttons[offer.id]
 		button.text = "Купить · %d" % offer.price
 		var owned: bool = offer.kind == &"manual" and (simulation.scrolls[offer.index] > 0 or hero.manual_levels[offer.index] > 0)
-		label.text = "Мануал «%s»" % offer.name if offer.kind == &"manual" else Alchemy.title(offer.index + (Alchemy.MEDICINES if offer.kind == &"pill" else 0))
-		if offer.kind == &"manual":
+		if offer.kind == &"longevity":
+			label.text = Alchemy.title(Alchemy.LONGEVITY + offer.index) + "\n" + simulation.hero_life.pill_text(offer.index, hero)
+		elif offer.kind != &"manual":
+			label.text = Alchemy.title(offer.index + (Alchemy.MEDICINES if offer.kind == &"pill" else 0))
+		else:
+			label.text = "Мануал «%s»" % offer.name
 			label.text += "\n" + hero.traits.practice_text(offer.index, false)
 		if market_city > 0 and offer.id == &"medicine_0":
 			label.text += "\nДефицит" if offer.price > Market.IMPORT_PRICE else "\nИз Белого Журавля"
@@ -548,6 +559,11 @@ func refresh_goods(available: bool) -> void:
 	treatment.visible = market_city == 0 and hero.injured
 	treatment.disabled = not available
 
+func open_ore_market() -> void:
+	trading_post.hide()
+	open_page(Scroll.Page.EQUIPMENT)
+	scroll.paper_scroll.scroll_vertical = 0
+
 func refresh_trading_post() -> void:
 	var available := simulation.at_trading_post(trading_keeper)
 	trade_balance.text = "Твоё серебро · %d" % simulation.silver
@@ -556,8 +572,18 @@ func refresh_trading_post() -> void:
 		var count := simulation.beast_materials[item]
 		button.text = "%s ×%d · Продать за %d" % [BeastLoot.NAMES[item], count, Market.HUNT_PRICES[item]]
 		button.disabled = not available or count <= 0
+	for book in forge_books:
+		var price: int = Simulation.Cultivation.FORGE_PRICES[book]
+		var owned := simulation.scrolls[book] > 0 or simulation.hero.manual_levels[book] > 0
+		forge_books[book].text = "%s · %s" % [Simulation.Cultivation.MANUALS[book].name,"Есть" if owned else str(price)]
+		forge_books[book].disabled = owned or not available or simulation.silver < price
 	trade_notice.text = trade_feedback if available else "Подойди к смотрителю торгового поста."
 	trade_notice.visible = not trade_notice.text.is_empty()
+
+func buy_forge_book(book: int) -> void:
+	if simulation.buy_forge_book(trading_keeper,book):
+		trade_feedback = simulation.hero_notice
+	refresh()
 
 func sell_hunt_material(item: int) -> void:
 	if simulation.sell_hunt_material(trading_keeper, item):

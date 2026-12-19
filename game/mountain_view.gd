@@ -37,6 +37,8 @@ func _ready() -> void:
 		entrance.flip_h = i == 1
 		var tint := Color("e9eddf") if i == 0 else Color("c6d9e7")
 		entrance.modulate = tint
+		if i >= Sites.FALLS.size():
+			continue
 		var falls := place(outside, 1, Sites.FALLS[i] - ANCHOR + Vector2.DOWN * 0.6, 4.5)
 		falls.modulate = tint
 		var frame := falls.texture as AtlasTexture

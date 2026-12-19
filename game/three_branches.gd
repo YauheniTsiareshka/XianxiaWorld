@@ -7,7 +7,7 @@ const FIRE := Cultivation.FIRE
 const STEEL := Cultivation.STEEL
 const VINE := Cultivation.VINE
 const COLORS := {FIRE: Color("ffac8b"), STEEL: Color("b4d6ff"), VINE: Color("b5f7a3")}
-const TITLES := {&"sect_head": "Глава секты", &"elder": "Старейшина", &"mentor": "Наставник", &"disciple": "Ученик"}
+const TITLES := {&"smith": "Кузнец секты", &"sect_head": "Глава секты", &"elder": "Старейшина", &"mentor": "Наставник", &"disciple": "Ученик"}
 const DUTIES := {
 	&"sect_head": "Принимает посетителей", &"elder": "Проверяет записи ветви",
 	&"mentor": "Готовит следующий урок", &"disciple": "Убирает двор",
@@ -24,6 +24,7 @@ const ROSTER := {
 	"Ань Чэнь": [&"disciple", FIRE, 3, 0, Vector2(-2.85,2.85), "Дважды прожёг рукав за одно занятие."],
 	"Цзинь Бо": [&"disciple", STEEL, 5, 4, Vector2(2.85,2.85), "Хочет однажды заменить старшего у колокола."],
 	"Лу Ин": [&"disciple", VINE, 7, 4, Vector2(0,3.8), "Ищет товарища, пропавшего в Области Журавля."],
+	"Ши Ган": [&"smith", STEEL, 15, 3, Vector2(-7.0,1.0), "Следит за горном и обучает учеников разбирать руду."],
 }
 
 enum Period { REST, PRACTICE, LESSON, DUTY }
@@ -111,28 +112,33 @@ func populate(add_person: Callable) -> void:
 		members[identity] = person
 		add_person.call(person)
 
-func restore(people: Array[Resident], add_person: Callable) -> bool:
+func restore(people: Array[Resident], add_person: Callable, rebuilt := false) -> bool:
 	members.clear()
 	active_lessons.clear()
 	var founders := 0
 	for person in people:
 		if not belongs(person):
+			if person.deserted_sects.has(Town.Roster.BRANCHES) and ROSTER.has(person.person_name):
+				founders += 1
 			continue
 		var identity := person.person_name
 		if members.has(identity) or person.cultivation == null:
 			return false
-		if ROSTER.has(identity):
-			if (person.office != ROSTER[identity][0] and person.office not in [&"elder", &"sect_head"]) or person.cultivation.manual_levels[ROSTER[identity][1]] == 0:
+		if ROSTER.has(identity) and not person.admission.joined:
+			if (person.office != ROSTER[identity][0] and person.office not in [&"elder", &"sect_head", &"smith"]) or person.cultivation.manual_levels[ROSTER[identity][1]] == 0:
 				return false
 			founders += 1
-		elif not person.admission.three_branches_member() or person.office not in [&"disciple", &"elder", &"sect_head"] or person.cultivation.manual_levels[person.admission.branch] == 0:
+		elif not person.admission.three_branches_member() or person.office not in [&"disciple", &"elder", &"sect_head", &"smith"] or person.cultivation.manual_levels[person.admission.branch] == 0:
 			return false
 		members[identity] = person
+	# After a siege the founding council dispersed. New pupils keep their own IDs.
+	if rebuilt:
+		return true
 	# Old campaigns have no sect records. Append after all old IDs, including the dead.
 	if members.is_empty():
 		populate(add_person)
 		return true
-	return founders == ROSTER.size()
+	return founders == ROSTER.size() or (founders == ROSTER.size()-1 and not members.has("Ши Ган"))
 
 func admit(person: Resident) -> void:
 	person.merits = Resident.Merits.new()
@@ -245,6 +251,16 @@ func station(person: Resident, phase: Period, visitor: Vector2) -> Vector2:
 
 func decide(person: Resident, hour: float, visitor: Vector2, route: Callable) -> void:
 	var phase := period(hour)
+	if person.office == &"smith":
+		var bench: Vector2 = Town.SECT_COURT + ROSTER["Ши Ган"][4]
+		if person.point.distance_to(bench) > 0.4:
+			if person.path.is_empty() or person.path[-1] != bench:
+				route.call(person,PackedVector2Array([bench]))
+			person.activity = "Идёт в кузницу"
+		else:
+			person.meditating = phase == Period.PRACTICE
+			person.activity = "Медитирует" if person.meditating else ("Отдыхает у зала" if phase == Period.REST else "Работает в кузнице")
+		return
 	var goal := station(person, phase, visitor)
 	if person.point.distance_to(goal) > 0.2:
 		if person.path.is_empty() or person.path[-1] != goal:
@@ -264,7 +280,7 @@ func decide(person: Resident, hour: float, visitor: Vector2, route: Callable) ->
 		Period.PRACTICE:
 			person.activity = "Утренняя медитация" if hour < 10.0 else "Вечерняя медитация"
 		Period.REST:
-			person.activity = "Отдыхает у зала"
+			person.activity = "Работает у алхимической печи" if person.person_name == "Су Жун" and hour < 2.0 else "Отдыхает у зала"
 		Period.DUTY:
 			person.activity = DUTIES[person.office]
 		Period.LESSON:

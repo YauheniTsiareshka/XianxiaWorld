@@ -27,8 +27,8 @@ func _initialize() -> void:
 
 func run() -> void:
 	sim.load_map(JSON.parse_string(JSON.stringify(Generator.generate(41723))))
-	if members().size() != 10:
-		printerr("FAIL: expected the head and three full branches.")
+	if members().size() != 11:
+		printerr("FAIL: expected the head, smith and three full branches.")
 		quit(1)
 		return
 	var initial := sim.save_state()
@@ -42,7 +42,7 @@ func run() -> void:
 	for p in members():
 		check(p.home_city == -1 and p.room == -1 and p.meditating and sim.is_regional_land(p.point), "Morning practice for " + p.person_name)
 		var manual := p.cultivation.active_manual
-		check(manual in Cultivation.BRANCHES and p.cultivation.manual_progress[manual] > 0, "Manual progress away from the player.")
+		check((manual == Cultivation.FORGING if p.office == &"smith" else manual in Cultivation.BRANCHES) and p.cultivation.manual_progress[manual] > 0, "Manual progress away from the player.")
 		roles[p.office] = roles.get(p.office, 0) + 1
 		if p.office == &"disciple":
 			students[manual] = p
@@ -50,7 +50,7 @@ func run() -> void:
 			teachers[manual] = p
 		check(dialogue.start(p) and dialogue.choices.size() >= 2, "Individual conversation for " + p.person_name)
 		dialogue.dismiss()
-	check(roles == {&"sect_head": 1, &"elder": 3, &"mentor": 3, &"disciple": 3}, "Hierarchy")
+	check(roles == {&"sect_head": 1, &"elder": 3, &"mentor": 3, &"disciple": 3, &"smith": 1}, "Hierarchy")
 	check(students.size() == 3 and teachers.size() == 3, "All three branches must teach.")
 	sim.hero_point = Town.SECT_COURT
 	advance(66)
@@ -73,7 +73,7 @@ func run() -> void:
 	check(student.cultivation.ability_progress(attack) > points, "Resume after conversation.")
 	var place := student.point
 	var lesson := sim.save_state()
-	check(sim.restore_state(lesson) and members().size() == 10, "Save and restore during class.")
+	check(sim.restore_state(lesson) and members().size() == 11, "Save and restore during class.")
 	advance(90)
 	for p in members():
 		if p.person_name == student.person_name:
@@ -93,7 +93,7 @@ func run() -> void:
 	for p in members():
 		if p.person_name == mentor.person_name:
 			sim.society.damage_person(p, 1e8)
-	check(sim.restore_state(sim.save_state()) and members().size() == 9, "A deceased mentor stays dead.")
+	check(sim.restore_state(sim.save_state()) and members().size() == 10, "A deceased mentor stays dead.")
 	advance(70)
 	for p in members():
 		if p.person_name == student.person_name:

@@ -53,15 +53,28 @@ func run() -> void:
 	check(carrier().silver == 750 - 100 * batch - Sim.Society.ESCORT_FEE and sim.market.stock[1][MEDICINE] == 0, "No early delivery")
 	var entered := false
 	var road := {}
-	for step in 1300:
-		sim.advance(1.0)
-		if step == 200:
+
+	# Exercise the caravan in isolation so the multi-week journey does not
+	# change prices, wages or town stock during this accounting test.
+	for step in ceili(sim.town.freight_distances[1] / (5 * Resident.SPEED)) + 250:
+		var s := sim.society
+		var guard := s.escorts[carrier()] as Resident
+		s.follow_carrier(guard)
+		s.move_person(guard,5.0)
+		# Save after the guard catches up. One five-second walking step
+		# exceeds the interception radius.
+		if step >= 40 and road.is_empty() and guard.point.distance_to(carrier().point) <= 4.0 and sim.town.city_at(carrier().point) < 0:
 			road = sim.save_state()
 			check(sim.restore_state(road) and carrier().medicines[0] == batch, "Save with cargo")
+			s = sim.society
+		s.move_person(carrier(),5.0)
+		if carrier().path.is_empty():
+			s.trade_at_shop(carrier())
 		if sim.market.stock[1][MEDICINE] > 0:
 			break
 		if carrier().merchant_duty_charged:
 			entered = true
+	check(not road.is_empty(),"Road checkpoint captured")
 	check(entered, "Arrival at the gate precedes the sale")
 	check(carrier().point.distance_to(counter(1)) <= Sim.Society.SHOP_COUNTER_REACH and sim.market.stock[1][MEDICINE] == batch, "Real trip to shop")
 	check(carrier().medicines[0] == 0 and carrier().merchant_destination == 0, "Returned empty")
@@ -139,6 +152,7 @@ func check_robbery(road: Dictionary) -> void:
 	merchant = carrier()
 	society = sim.society
 	society.move_person(merchant, merchant.pause)
+	check(merchant.pause == 0.0, "Rest ended before unloading")
 	merchant.point = counter(1)
 	merchant.path.clear()
 	merchant.path_index = 0
@@ -160,7 +174,11 @@ func check_loss(road: Dictionary) -> void:
 	var body := sim.society.damage_person(carrier(), 1000)
 	check(body.medicines[0] == goods and carrier().medicines[0] == 0, "Cargo left on body")
 	check(sim.restore_state(sim.save_state()), "Death saved")
-	for day in range(1, 6):
+	var before := sim.society.all_people.size()
+	for day in [1,2]:
 		sim.society.advance_day(day)
-	check(not sim.residents.any(func(p: Resident) -> bool: return p.task == &"merchant" and p.market_city == 1), "No automatic replacement on the lost route")
+		check(not sim.residents.any(func(p: Resident) -> bool: return p.task == &"merchant" and p.market_city == 1), "No instant replacement")
+	sim.society.advance_day(3)
+	var carriers := sim.residents.filter(func(p): return p.task == &"merchant" and p.market_city == 1)
+	check(carriers.size() == 1 and sim.society.all_people.find(carriers[0]) >= before, "New merchant for the uncovered city on the third day")
 	check(sim.market.stock[1][MEDICINE] == 0, "No delivery after death")

@@ -13,7 +13,9 @@ const ASK := [0, 10, 8]
 const PAY := [0, 5, 4]
 const LIMIT := 50
 const STAFF := [&"herb_elder", &"herb_grower", &"herb_watch", &"herb_carrier", &"herb_local"]
-const TASKS := [&"village", &"village_market", &"village_home", &"village_buyer", &"village_sale"]
+const Farms = preload("res://crane_farms.gd")
+static var TASKS := [&"village", &"village_market", &"village_home", &"village_buyer", &"village_sale"] + Farms.TASKS
+var farms := Farms.new()
 const NAMES := ["Тун Жун", "Ло Цяо", "Хуа Жу", "Цю Фэн", "Шао Лань", "Инь Юэ",
 	"Ду Тао", "Гао Лу", "Цинь Сю", "У Мэй", "Пэн Чжэнь", "Дэн Сун", "Сы Юй", "Чэнь Бо", "Цюй Нин"]
 
@@ -21,6 +23,7 @@ var treasury := 380
 var stock := PackedInt32Array([0, 0, 0])
 var fields := {} # References to the live plants, rebuilt after loading.
 var shipped := 0
+var last_tribute_day := 0
 
 func populate(s) -> void:
 	for i in NAMES.size():
@@ -70,19 +73,25 @@ func populate(s) -> void:
 		person.task = &"village"
 		person.activity = "В Лунном Лугу"
 		s.add_person(person)
+	farms.populate(s)
 
 func save_state() -> Dictionary:
-	return {"treasury": treasury, "stock": stock.duplicate(), "shipped": shipped}
+	return {"last_tribute_day": last_tribute_day, "treasury": treasury, "stock": stock.duplicate(), "shipped": shipped}
 
 func restore(data: Variant, plants: Array[Dictionary], people: Array[Resident]) -> bool:
 	if not data is Dictionary or not data.get("treasury") is int or data.treasury < 0 or not data.get("shipped") is int or data.shipped < 0:
 		return false
 	if not Resident.valid_stack(data.get("stock"), 3) or data.stock[0] != 0 or data.stock[1] > LIMIT or data.stock[2] > LIMIT:
 		return false
+	if not data.get("last_tribute_day",0) is int or data.get("last_tribute_day",0) < 0:
+		return false
+	last_tribute_day = data.get("last_tribute_day",0)
+	if not farms.restore(plants,people):
+		return false
 	fields.clear()
 	for plant in plants:
-		if plant.city == -1:
-			if not Town.VILLAGE_BOUNDS.has_point(plant.point) or plant.kind not in HERBS or fields.has(plant.point):
+		if plant.city == -1 and Town.VILLAGE_BOUNDS.has_point(plant.point):
+			if plant.kind not in HERBS or fields.has(plant.point):
 				return false
 			fields[plant.point] = plant
 	for p in people:
@@ -102,8 +111,9 @@ func restore(data: Variant, plants: Array[Dictionary], people: Array[Resident]) 
 func elder(s) -> Resident:
 	return s.office_holder(-1, &"herb_elder")
 
-func info() -> String:
-	return "Лунный Луг · казна %d серебра\nЛунная мята ×%d · Нефритовый корень ×%d\nВ город доставлено %d шт." % [treasury, stock[1], stock[2], shipped]
+func info(s = null) -> String:
+	var title: String = s.campaigns.Protection.status(s) + "\n" if s != null else ""
+	return title + "Лунный Луг · казна %d серебра\nЛунная мята ×%d · Нефритовый корень ×%d\nВ город доставлено %d шт." % [treasury, stock[1], stock[2], shipped]
 
 func sell(kind: int, amount: int, wallet: int, bag: PackedInt32Array) -> int:
 	if kind not in HERBS or amount <= 0 or amount > stock[kind] or wallet < ASK[kind] * amount:
@@ -131,8 +141,12 @@ func new_day(s) -> void:
 			treasury -= 1
 			p.silver += 1
 			p.last_income_at = s.now
+	s.campaigns.Protection.tribute(s,s.last_day)
 
 func decide(s, p: Resident, day: int, hour: float) -> void:
+	if p.task in Farms.TASKS:
+		farms.decide(s,p,day,hour)
+		return
 	if p.office == &"herb_watch" and defend(s, p, day):
 		return
 	if not p.path.is_empty():
@@ -148,6 +162,7 @@ func decide(s, p: Resident, day: int, hour: float) -> void:
 		s.route_to(p, home, -1)
 		return
 	if p.task == &"village_home":
+		p.freight_cart = false
 		p.task = &"village"
 		resell_supplies(s, p, day)
 	if p.office == &"herb_grower" and work_fields(s, p, day, hour):
@@ -231,16 +246,16 @@ func defend(s, p: Resident, day: int) -> bool:
 # navigation for the last part, including the path around the shop building.
 func travel(s, p: Resident, to_city: bool) -> void:
 	var road := PackedVector2Array(Town.VILLAGE_ROAD)
-	var gate: Vector2 = s.town.gates[CITY][1]
+	var gate: Vector2 = s.town.road_gate(CITY)
 	var lane: Vector2 = s.gate_lane(p, CITY, gate, to_city)
-	var inward: Vector2 = Vector2.DOWN * s.GATE_PASS_DEPTH
+	var inward: Vector2 = s.gate_inward(CITY, gate) * s.GATE_PASS_DEPTH
 	var path := PackedVector2Array()
 	if to_city:
 		path.append_array(road)
 		path.append_array(PackedVector2Array([lane - inward, lane, lane + inward]))
-		var counter: Vector2 = s.office_position(Town.JADE_ALCHEMIST) + s.SHOP_COUNTER_OFFSET
+		var counter: Vector2 = s.office_position(Town.ALCHEMISTS[CITY]) + s.SHOP_COUNTER_OFFSET
 		path.append_array(s.local_path(CITY, lane + inward, counter))
-		p.activity = "Везёт травы в Нефритовый Журавль"
+		p.activity = ("Грузовой караван · " if p.freight_cart else "") + "Везёт травы в " + Town.DESTINATIONS[CITY]
 	else:
 		path.append_array(s.local_path(CITY, p.point, lane + inward))
 		path.append_array(PackedVector2Array([lane, lane - inward]))
@@ -249,6 +264,47 @@ func travel(s, p: Resident, to_city: bool) -> void:
 		path.append(COUNTER)
 		p.activity = "Возвращается в Лунный Луг" if p.task == &"village_home" else "Идёт за травами в Лунный Луг"
 	s.set_route(p, path)
+
+# A returning driver brings the prices seen on leaving the city. Stale
+# information can still lose money, but an empty market never justifies a team.
+func prepare_shipment(s, p: Resident) -> void:
+	var packet: Dictionary = s.news.carried.get(s.all_people.find(p),{})
+	var report: Dictionary = packet.get("quote",{}) if packet.get("origin",-1) == CITY else {}
+	var best := {}
+	var best_rate := 0.0
+	if report.has("herb_bids") and p.task != &"village_buyer":
+		for hire in [false,true]:
+			var fee := Freight.rent(p) if hire else 0
+			var slots := Freight.CART if hire else Freight.capacity(p)
+			var order := Freight.match_bids(stock,p,report,p.silver-fee,0,slots,ASK)
+			if hire and not Freight.needs_cart(p,order,0):
+				continue
+			var margin: int = order.new_sales - order.cost - fee
+			var rate: float = margin * s.Caravans.speed(p,hire)
+			if rate > best_rate:
+				best_rate = rate
+				best = {"order":order,"hire":hire}
+	if not best.is_empty():
+		if best.hire:
+			s.Caravans.rent_cart(s,p,-1)
+		for kind in HERBS:
+			var amount: int = best.order.amounts[kind]
+			if amount > 0:
+				p.silver -= sell(kind,amount,p.silver,p.herbs)
+		return
+	# First trip or visiting buyer. With known weak demand, carry only a sample
+	# to renew the quote, avoiding a permanent halt when the shop restocks.
+	var limit := Freight.capacity(p)
+	if not packet.is_empty() and p.task != &"village_buyer":
+		limit = 2
+	for i in maxi(0,limit-Freight.cargo(p)):
+		var kind := 1 if p.herbs[1] <= p.herbs[2] else 2
+		if stock[kind] == 0 or p.silver < ASK[kind]:
+			kind = 3 - kind
+		var cost := sell(kind,1,p.silver,p.herbs)
+		if cost == 0:
+			break
+		p.silver -= cost
 
 func load_cart(s, p: Resident, day: int) -> void:
 	var visitor := p.task == &"village_buyer"
@@ -259,14 +315,7 @@ func load_cart(s, p: Resident, day: int) -> void:
 	var before := p.silver
 	var keeper := elder(s)
 	if keeper != null and keeper.point.distance_to(COUNTER) < 3.0:
-		for i in maxi(0, Freight.CAPACITY - Freight.cargo(p)):
-			var kind := 1 if p.herbs[1] <= p.herbs[2] else 2
-			if stock[kind] == 0 or p.silver < ASK[kind]:
-				kind = 3 - kind
-			var cost := sell(kind, 1, p.silver, p.herbs)
-			if cost == 0:
-				break
-			p.silver -= cost
+		prepare_shipment(s,p)
 	if p.silver < before:
 		s.event_recorded.emit("%s · закупка в Лунном Лугу за %d серебра · %s." % [p.person_name, before - p.silver, Freight.manifest(p)])
 	if not visitor and Freight.cargo(p) == 0:
@@ -279,7 +328,7 @@ func arrive_at_market(s, p: Resident, day: int) -> void:
 	var vendor: Resident = s.office_holder(CITY, &"alchemist")
 	var visitor := p.task == &"village_sale"
 	if s.town.city_at(p.point) != CITY:
-		s.route_to(p, s.office_position(Town.JADE_ALCHEMIST) + s.SHOP_COUNTER_OFFSET, CITY)
+		s.route_to(p, s.office_position(Town.ALCHEMISTS[CITY]) + s.SHOP_COUNTER_OFFSET, CITY)
 		return
 	if vendor != null:
 		var counter: Vector2 = vendor.point + s.SHOP_COUNTER_OFFSET
@@ -328,7 +377,12 @@ func invite_buyer(s) -> void:
 
 func buy_supplies(s, p: Resident) -> void:
 	# Leave working capital for a full load, even if nobody buys on return.
-	var capital: int = Freight.CAPACITY * ASK[1]
+	if not p.horse and not p.freight_cart and p.silver >= s.Transport.HORSE_PRICE + Freight.PACK * ASK[1] + Market.CATALOG[Market.Item.QI_TEMPERING].price:
+		p.horse = true
+		p.silver -= s.Transport.HORSE_PRICE
+		s.treasuries[CITY] += s.Transport.HORSE_PRICE
+		s.event_recorded.emit("%s · куплена вьючная лошадь для Лунного Луга." % p.person_name)
+	var capital: int = (Freight.PACK if p.horse else Freight.CAPACITY) * ASK[1]
 	if p.scrolls[0] == 0:
 		var offer: Dictionary = s.market.buy(CITY, &"manual_0", p.silver - capital)
 		if not offer.is_empty():

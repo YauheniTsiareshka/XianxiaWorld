@@ -1,0 +1,24 @@
+Godot Engine v4.6.1.stable.official.14d19694e - https://godotengine.org
+
+world 41723 detailed=true provinces=[1, 7, 15] aggregate=16 wars=190
+area 1 inhabitants=192 sites=15 dens=47 border=true invasion=true
+area 7 inhabitants=175 sites=11 dens=2 border=false invasion=false
+area 15 inhabitants=154 sites=11 dens=10 border=false invasion=false
+roster=211 cities=6 schools=5 exits=[17, 1]
+day 200 area 1 generic_pills=378 personal_stage_pills=0 max_alchemy_forging=[7, 23] deliveries=340
+day 200 area 7 generic_pills=341 personal_stage_pills=0 max_alchemy_forging=[0, 1] deliveries=344
+day 200 area 15 generic_pills=318 personal_stage_pills=0 max_alchemy_forging=[0, 1] deliveries=340
+arrival 15 cultivation preserved=true
+arrival 17 cultivation preserved=true
+new village member after 200 civic days { "student": false, "outlaw": false, "name": "Ульяна Белова · 1", "key": 1, "origin": 7, "born": -1320, "rank": 10 }
+aggregate 2 accepted=true lifetimes_delta=1 row_type=Vector3i
+gang 16 training events native=true rank=8
+gang 16 training events native=false rank=10
+winter item=Ледяное зеркало local_rule=true player_spent_ore=false
+winter item=Духовный журавль local_rule=false player_spent_ore=true
+day 200 aggregate peace=false deliveries=0 sold=0
+day 200 aggregate peace=true deliveries=98 sold=4556
+world 41724 detailed=false provinces=[] aggregate=20 wars=190
+world 41723 detailed=true provinces=[1, 7, 15] aggregate=16 wars=190
+regions-only day=3 crane_day_before=0 crane_day_after=0 crane_port=true crane_passengers=0
+AUDIT END

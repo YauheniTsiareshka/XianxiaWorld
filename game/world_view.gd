@@ -33,6 +33,8 @@ var elapsed := 0.0
 var world_document := {}
 var terrain_view: TerrainView
 var region_button := Button.new()
+var overview_button:=Button.new()
+var overview:=preload("res://regional_overview.gd").new()
 var coast_button := Button.new()
 var fullscreen_button := Button.new()
 var windowed_mode := Window.MODE_WINDOWED
@@ -53,6 +55,8 @@ var latest_save_error: Error = OK
 var time_controls := TimeControls.new()
 var time_skip_overlay := TimeSkipOverlay.new()
 var time_skip_summary := AcceptDialog.new()
+var life_summary := AcceptDialog.new()
+var succession_button: Button
 var playback_speed := 1
 var playback_paused := false
 var skip_started_at := 0.0
@@ -75,6 +79,11 @@ func _ready() -> void:
 	region_button.pressed.connect(open_selected_region)
 	coast_button.text = "Продолжить путешествие"
 	coast_button.pressed.connect(open_starting_shore)
+	add_child(overview)
+	overview_button.text="Власть и поселения"
+	overview_button.pressed.connect(func():
+		if selected>=0:overview.show_region(simulation,regions[selected].id))
+	add_child(overview_button)
 	add_child(region_button)
 	add_child(coast_button)
 	fullscreen_button.name = "Fullscreen"
@@ -96,6 +105,13 @@ func _ready() -> void:
 	time_skip_summary.title = "Пропуск суток прерван"
 	time_skip_summary.ok_button_text = "Понятно"
 	add_child(time_skip_summary)
+	life_summary.title = "Смерть от старости"
+	life_summary.ok_button_text = "В главное меню"
+	succession_button = life_summary.add_button("Продолжить за наследника",true,"inherit")
+	life_summary.custom_action.connect(continue_dynasty)
+	life_summary.confirmed.connect(return_to_title)
+	life_summary.canceled.connect(return_to_title)
+	add_child(life_summary)
 	simulation.combat_detected.connect(on_skip_combat)
 	if show_title_menu:
 		title_menu = TitleMenu.new()
@@ -108,6 +124,8 @@ func _ready() -> void:
 	update_buttons()
 
 func _input(event: InputEvent) -> void:
+	if is_instance_valid(terrain_view) and terrain_view.path_panel.visible:
+		return
 	if time_skip_overlay.visible:
 		get_viewport().set_input_as_handled()
 		return
@@ -157,7 +175,7 @@ func _process(delta: float) -> void:
 		read_world()
 	if loaded and session_started and persistence_enabled and not playback_paused:
 		autosave_elapsed += delta
-		if autosave_elapsed >= AUTOSAVE_SECONDS:
+		if autosave_elapsed >= AUTOSAVE_SECONDS and simulation.regional_day==null:
 			save_game()
 
 func _notification(what: int) -> void:
@@ -169,7 +187,7 @@ func _exit_tree() -> void:
 		save_game()
 
 func save_game() -> bool:
-	if not persistence_enabled or not loaded or not session_started or seed_text.is_empty():
+	if simulation.life_ended() or not persistence_enabled or not loaded or not session_started or seed_text.is_empty():
 		return true
 	autosave_elapsed = 0.0
 	var path := GameSave.path_for(save_directory, source_path, seed_text)
@@ -194,13 +212,21 @@ func restore_game() -> bool:
 	return not backup.is_empty() and simulation.restore_state(backup)
 
 func _physics_process(delta: float) -> void:
+	if overview.visible:return
+	if is_instance_valid(terrain_view) and (terrain_view.path_panel.visible or terrain_view.travel_dialog.visible):
+		return
 	if not loaded or not session_started or campaign_paused or playback_paused or time_skip_overlay.visible:
 		return
 	var speaker = terrain_view.conversation.resident if terrain_view != null else null
 	var hero_before := simulation.hero_point
 	if simulation.abilities.casting >= 0 and terrain_view != null and terrain_view.hero_movement() != Vector2.ZERO:
 		simulation.cancel_cast("Применение прервано движением.")
-	simulation.advance(delta * playback_speed, speaker)
+	simulation.advance_frame(delta * playback_speed, speaker)
+	if simulation.life_ended():
+		show_life_summary()
+		return
+	if speaker != null and not speaker.alive:
+		terrain_view.conversation.dismiss()
 	time_controls.skip_button.disabled = simulation.hero.hp <= 0.0
 	if terrain_view != null and terrain_view.hero.visible and simulation.hero_point != hero_before:
 		terrain_view.apply_teleport(simulation.hero_point)
@@ -209,6 +235,41 @@ func _physics_process(delta: float) -> void:
 		if map_clock_elapsed >= 0.1:
 			map_clock_elapsed = 0.0
 			queue_redraw()
+
+func show_life_summary() -> void:
+	if terrain_view != null:
+		terrain_view.character_panel.scroll.fatal_attempt.hide()
+	life_summary.title = "Гибель при прорыве" if simulation.ended_by_breakthrough else "Смерть от старости"
+	campaign_paused = true
+	skip_until = -1.0
+	skip_interrupted = false
+	time_skip_overlay.hide()
+	sync_playback()
+	life_summary.dialog_text = "%s\n%s · %s" % [simulation.hero_notice, simulation.clock_text(true), simulation.hero.title()]
+	if persistence_enabled:
+		life_summary.dialog_text += "\nПоследнее сохранение не изменено."
+	var heir := simulation.society.families.heir(simulation.society.last_day)
+	succession_button.visible = heir != null
+	if heir != null:
+		life_summary.dialog_text += "\nНаследник · %s, %s. Имущество останется в семье." % [
+			heir.person_name,WorldSimulation.Life.year_text(heir.life.age(simulation.society.last_day))]
+	life_summary.popup_centered()
+
+func continue_dynasty(action: StringName) -> void:
+	if action != &"inherit" or not simulation.succeed_hero():
+		return
+	life_summary.hide()
+	if terrain_view != null:
+		terrain_view.conversation.dismiss()
+		terrain_view.character_panel.close_all()
+		terrain_view.apply_teleport(simulation.hero_point)
+	campaign_paused = false
+	playback_paused = true
+	sync_playback()
+
+func return_to_title() -> void:
+	if simulation.life_ended():
+		get_tree().reload_current_scene()
 
 func toggle_playback_pause() -> void:
 	if session_started and not campaign_paused and not time_skip_overlay.visible:
@@ -224,7 +285,7 @@ func select_playback_speed(speed: int) -> void:
 
 func sync_playback() -> void:
 	if is_instance_valid(terrain_view):
-		var frozen := campaign_paused or playback_paused or time_skip_overlay.visible
+		var frozen := campaign_paused or (playback_paused and (terrain_view.hero.visible or not terrain_view.winter_view.visible)) or time_skip_overlay.visible
 		terrain_view.process_mode = Node.PROCESS_MODE_DISABLED if frozen else Node.PROCESS_MODE_INHERIT
 		terrain_view.playback_speed = playback_speed
 	update_time_controls()
@@ -238,6 +299,8 @@ func update_time_controls() -> void:
 	time_controls.position = Vector2(left, 103.0)
 
 func start_day_skip(days := 1) -> void:
+	if is_instance_valid(terrain_view) and terrain_view.path_panel.visible:
+		return
 	if days <= 0 or not loaded or not session_started or campaign_paused or time_skip_overlay.visible or simulation.hero.hp <= 0.0:
 		return
 	skip_started_at = simulation.elapsed
@@ -266,6 +329,9 @@ func advance_day_skip() -> void:
 	var deadline := Time.get_ticks_usec() + SKIP_FRAME_BUDGET_USEC
 	while not skip_interrupted and simulation.elapsed < skip_until:
 		simulation.advance(minf(SKIP_STEP, skip_until - simulation.elapsed))
+		if simulation.life_ended():
+			show_life_summary()
+			return
 		if Time.get_ticks_usec() >= deadline:
 			break
 	var simulated_minutes := (simulation.elapsed - skip_started_at) * SKIP_MINUTES_PER_SECOND
@@ -432,6 +498,9 @@ func update_buttons() -> void:
 	coast_button.position = Vector2(left, frame.position.y + 427)
 	var map_open := session_started and not campaign_paused and not is_instance_valid(terrain_view)
 	region_button.visible = map_open and selected >= 0
+	overview_button.visible=region_button.visible and loaded
+	overview_button.position=Vector2(left,frame.position.y)
+	region_button.text = "Осмотреть область" if selected>=0 and simulation.provinces.has(regions[selected].id) else "Открыть участок"
 	coast_button.visible = map_open
 	fullscreen_button.visible = session_started
 	update_time_controls()
@@ -445,6 +514,8 @@ func selected_caption() -> String:
 func open_selected_region() -> void:
 	if selected >= 0:
 		open_terrain(Vector2i(regions[selected].center * 1000.0), selected_caption())
+		if is_instance_valid(terrain_view) and terrain_view.winter_view.visible:
+			terrain_view.toggle_survey_map()
 
 func open_starting_shore() -> void:
 	open_terrain(simulation.hero_point, "Побережье материка", true)
@@ -467,6 +538,8 @@ func open_terrain(point: Vector2, caption: String, preview_hero := false) -> voi
 	terrain_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	terrain_view.closed.connect(close_terrain)
 	terrain_view.show_location(world_document, Vector2(point), caption, preview_hero)
+	if terrain_view.winter_view.visible:
+		sync_playback()
 	update_buttons()
 
 func close_terrain() -> void:
@@ -482,7 +555,7 @@ func _draw() -> void:
 	draw_string(font, Vector2(32, 45), "Материк Сянся", HORIZONTAL_ALIGNMENT_LEFT, -1, 29, INK)
 	var summary := "100 × 100 км    ·    20 областей" if loaded else "Карта мира"
 	if loaded:
-		summary += "    ·    " + simulation.clock_text()
+		summary += "    ·    " + simulation.clock_text(true)
 	draw_string(font, Vector2(33, 72), summary, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
 	var frame := map_rect()
 	if frame.size.x <= 0.0:
@@ -519,16 +592,63 @@ func _draw() -> void:
 		draw_string(font, frame.position + Vector2(16, 87), status, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
 
 func draw_legend(font: Font, origin: Vector2) -> void:
-	draw_string(font, origin, "Биомы", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, INK)
+	if not overview_button.visible:draw_string(font, origin, "Биомы", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, INK)
 	var row := 0
 	for biome in WorldData.BIOMES:
 		var style: Array = WorldData.BIOMES[biome]
-		var at := origin + Vector2(0, 30 + row * 26)
+		var at := origin + Vector2(0, 30 + row * 19)
 		draw_rect(Rect2(at + Vector2(0, -12), Vector2(13, 13)), Color(style[1]))
 		draw_string(font, at + Vector2(22, 0), style[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 		row += 1
 	if loaded:
-		var at := origin + Vector2(0, 304)
+		var at := origin + Vector2(0, 223)
+		if selected>=0:
+			var id: int = regions[selected].id
+			var enemies := simulation.relations.enemies(id)
+			var migration:=simulation.migration
+			var rural:=migration.growth.population(id)
+			var sites:Array=migration.growth.areas[id].villages
+			var cities:=sites.filter(func(v):return v.city>0).size()
+			var schools:=sites.filter(func(v):return v.master>0).size()
+			var held:=sites.filter(func(v):return v.owner>0).size()
+			var villages:=sites.size()-cities
+			var camps:Array=simulation.society.bands if id==WorldData.CRANE_REGION and simulation.town!=null else migration.bands[id]
+			var forts:=camps.filter(func(g):return g.get("fort",0)>0).size()
+			var flow:="Морем %d"%migration.ships[id] if id in migration.ports else "Принято %d"%migration.settled[id]
+			flow+=" · Крепости %d · захватов %d"%[forts,held]
+			var bands:int=migration.bands[id].size()
+			var outlaws:=migration.outlaws(id)
+			if id==WorldData.CRANE_REGION and simulation.town!=null:
+				bands=0
+				for band in simulation.society.bands:
+					var active:int=band.members.filter(func(p):return p.alive).size()
+					outlaws+=active
+					if active>0:bands+=1
+			draw_string(font,at+Vector2(0,108),flow,HORIZONTAL_ALIGNMENT_LEFT,-1,14,MUTED)
+			draw_string(font,at+Vector2(0,126),"Шаек %d · бойцов %d · врагов %d" % [bands,outlaws,enemies],HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("f2aa97"))
+			if not simulation.provinces.has(id):
+				draw_string(font,at+Vector2(0,144),"Новые города %d · сёла %d · секты %d"%[cities,villages,schools],HORIZONTAL_ALIGNMENT_LEFT,-1,14,INK)
+			if simulation.provinces.has(id):
+				var province: WorldSimulation.Province = simulation.provinces[id]
+				draw_string(font,at,"%02d · %s"%[id,province.land.NAME.trim_prefix("Область ")],HORIZONTAL_ALIGNMENT_LEFT,-1,18,INK)
+				var capitals:int=province.land.sites.filter(func(v):return v.kind=="город").size()
+				var orders:int=province.land.sites.filter(func(v):return v.kind=="секта").size()
+				var notes := ["%.1f км² · %d жителей" % [regions[selected].area,province.population+rural],
+					"Города %d · секты %d · сёла %d"%[capitals+cities,orders+schools,province.land.sites.size()-capitals-orders+villages],"Поставок · %d" % province.deliveries,
+					"Tab · карта и осмотр"]
+				if id==WorldData.SAND_REGION:
+					notes[2]="С севера · %d  Остались · %d"%[migration.visits,migration.north_settled]
+				for i in notes.size():
+					draw_string(font,at+Vector2(0,23+i*22),notes[i],HORIZONTAL_ALIGNMENT_LEFT,-1,14,MUTED)
+				return
+		if selected >= 0 and simulation.distant.areas.has(regions[selected].id):
+			var distant := regions[selected]
+			var title := "%02d · %s · %.0f км²" % [distant.id, WorldData.BIOMES[distant.biome][0], distant.area]
+			draw_string(font, at, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
+			var lines := simulation.distant.summary(distant.id,simulation.migration.growth.population(distant.id)).split("\n")
+			for i in lines.size():
+				draw_string(font, at + Vector2(0, 18 + i * 18), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
+			return
 		draw_string(font, at, "Ключ мира " + seed_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MUTED)
 		if selected >= 0:
 			var region := regions[selected]
@@ -539,6 +659,10 @@ func draw_legend(font: Font, origin: Vector2) -> void:
 				detail = "%s  ·  %s" % [WorldData.BIOMES[region.biome][0], detail]
 			draw_string(font, at + Vector2(0, 32), description, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
 			draw_string(font, at + Vector2(0, 54), detail, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
+			if region.id == WorldData.CRANE_REGION:
+				var recipes := simulation.distant.Workshops.products(region.id)
+				for i in recipes.size():
+					draw_string(font, at + Vector2(0, 73+i*17), recipes[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 		else:
 			draw_string(font, at + Vector2(0, 32), "Выберите область", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
 

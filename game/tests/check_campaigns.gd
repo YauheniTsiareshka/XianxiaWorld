@@ -72,8 +72,12 @@ func _initialize() -> void:
 	raider.point = War.ROAD + Vector2.UP
 	s.index_gate_traffic()
 	var before := raider.silver
-	check(w.intercept(s,raider) and trader.silver == 80 and raider.silver == before+20 and trader.merchant_robbed, "One cut of hostile cargo")
-	check(not w.intercept(s,raider) and trader.silver == 80,"No double payment")
+	var treasury: int = s.economy.books[F.CRIMSON].silver
+	check(w.intercept(s,raider) and trader.silver == 67 and raider.silver == before+8 and s.economy.books[F.CRIMSON].silver == treasury and trader.merchant_robbed, "Loot in transit")
+	check(not w.intercept(s,raider) and trader.silver == 67,"No double payment")
+	raider.point = Town.CRIMSON_COURT
+	w.advance(s,0,1,null)
+	check(s.economy.books[F.CRIMSON].silver == treasury+25,"Deposit at home")
 	check(sim.restore_state(start),"Reset")
 	s = sim.society
 	w = s.campaigns

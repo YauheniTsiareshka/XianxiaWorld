@@ -42,7 +42,7 @@ func check_work() -> void:
 	s.now = 3.5 * DAY
 	s.treasuries.fill(0)
 	sim.market.funds.fill(0)
-	for city in 3:
+	for city in s.CAPACITIES.size():
 		s.business_cash(city).fill(0)
 	var rich := citizen(0, 80)
 	s.decide(rich, 3, 12.0)
@@ -127,7 +127,7 @@ func check_overflow() -> void:
 	p.point = band.camp
 	p.path.clear()
 	s.join_band(p)
-	for city in 3:
+	for city in s.CAPACITIES.size():
 		while s.population(city) < s.CAPACITIES[city]:
 			citizen(city, 0)
 	p.point = sim.town.portals[1]
@@ -135,7 +135,8 @@ func check_overflow() -> void:
 	p.path_index = 0
 	s.settle_arrival(p)
 	check(p.task != &"camp" and p.silver == 60, "Do not send a rejected visitor straight back for another robbery")
-	s.living.back().home_city = -1
+	var jade:=s.living.filter(func(q):return q.home_city==2 and q.task==&"idle")
+	jade.back().home_city = -1
 	s.advance_day(1)
 	check(p.task == &"arrival" and p.market_city == 2, "A waiting settler should take a newly available place")
 	var late := s.new_traveler(sim.town.portals[1])
@@ -174,8 +175,8 @@ func check_gate_advice() -> void:
 			p.home_city = p.market_city
 			p.task = &"idle"
 			p.point = sim.town.portals[p.home_city]
-	for city in 3:
-		while s.population(city) < s.CAPACITIES[city] - int(city != 0):
+	for city in s.CAPACITIES.size():
+		while s.population(city) < s.CAPACITIES[city] - int(city in [1,2]):
 			citizen(city, 0)
 	var guard := s.Watch.officer(s, 0)
 	check(guard != null, "White Crane has a guard to answer the ferry")
@@ -205,7 +206,7 @@ func check_gate_advice() -> void:
 	check(not entered, "The interview takes place outside the wall")
 	var travelers := group.filter(func(p): return p.task == &"arrival")
 	var exiles := group.filter(func(p): return p.task == &"forest_exile")
-	check(travelers.size() == 2 and exiles.size() == 8 and s.settlement_slots() == PackedInt32Array([0,0,0]), "Reserve each actual vacancy once")
+	check(travelers.size() == 2 and exiles.size() == 8 and Array(s.settlement_slots()).all(func(n):return n==0), "Reserve each actual vacancy once")
 	for p: Sim.TownResident in travelers:
 		var start: Vector2 = p.point
 		for waypoint in p.path:
@@ -217,7 +218,9 @@ func check_gate_advice() -> void:
 					break
 			start = waypoint
 		check(sim.town.city_at(start) == p.market_city, "Bypass reaches the chosen town")
-	for tick in 240:
+	# The furthest destination is now over 17 km away.
+	for tick in 6000:
+		if travelers.all(func(p): return p.home_city==p.market_city): break
 		s.index_gate_traffic()
 		for p in travelers:
 			if p.task == &"arrival":

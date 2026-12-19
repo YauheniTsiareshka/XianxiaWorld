@@ -10,8 +10,9 @@ const SAVE_FIELDS := [
 ]
 
 const STAGES := ["Сбор Ци", "Заложение Основ", "Создание Ядра", "Зарождение Души", "Трансформация Души"]
+const LIFESPANS := [120, 250, 500, 1000, 2000]
 const MAX_RANK := 50
-const HIGHEST_MANUAL_STAGE := 3
+const HIGHEST_MANUAL_STAGE := 4
 const LEVELS_PER_REALM := 10
 const QI_BASE := [560.0, 20000.0, 60000.0, 160000.0, 380000.0]
 # Equal base stats, full qi and health: the 20th basic projectile defeats the target.
@@ -20,14 +21,14 @@ const ATTACK_BASE := [100.0, 3000.0, 8900.0, 22000.0, 50000.0]
 const QI_PER_LEVEL := [700.0, 1400.0, 2100.0, 3500.0, 5600.0]
 const ATTACK_PER_LEVEL := [100.0, 150.0, 200.0, 350.0, 600.0]
 const ABSORPTION_PER_LEVEL := [64, 80, 95, 175, 320]
-const ABILITY_TYPES := ["Атака", "Защита", "Движение", "Побег", "По площади"]
-const ABILITY_UNLOCK_LEVELS := [1, 5, 13, 25, 31]
+const ABILITY_TYPES := ["Атака", "Защита", "Движение", "Побег", "По площади", "Высшее"]
+const ABILITY_UNLOCK_LEVELS := [1, 5, 13, 25, 31, 41]
 const MAX_ABILITY_MASTERY := 100
 const BASE_CULTIVATION_SPEED := 0.70
 const MOVEMENT_BONUS_PERCENT_PER_MANUAL_LEVEL := 0.5
 const SAVED_RESOURCE_EPSILON := 0.0001
 # The layout preserves the IDs used by the ability bar.
-enum AbilityType { ATTACK, DEFENCE, MOVEMENT, ESCAPE, AREA }
+enum AbilityType { ATTACK, DEFENCE, MOVEMENT, ESCAPE, AREA, RITUAL }
 const QI_GUARD := 1
 const ICE_NEEDLE := 2
 const ICE_GUARD := 3
@@ -47,8 +48,56 @@ const SOUL_ALCHEMY := 7
 const STAR := 8
 const CRIMSON := 9
 const ALCHEMY_BOOKS := [ALCHEMY, SOUL_ALCHEMY]
-const DEFAULT_MANUAL := [0, 1, 2, STAR, STAR]
+const FORGING := 10
+const HEAVENLY_FORGE := 11
+const FORGE_BOOKS := [FORGING,HEAVENLY_FORGE]
+const CRAFT_BOOKS := ALCHEMY_BOOKS + FORGE_BOOKS
+const FORGE_PRICES := {FORGING:2500,HEAVENLY_FORGE:12000}
+const FROST := 12
+const ECLIPSE := 13
+const PACT := 14
+const Companion = preload("res://spirit_companion.gd")
+var companion := Companion.new()
+var second_companion := Companion.new()
+
+func can_bond() -> bool:
+	return companion.species < 0 or (manual_levels[LESHY] >= 30 and second_companion.species < 0)
+
+func bond_with(beast: Companion) -> bool:
+	if not can_bond() or beast == companion or beast == second_companion:
+		return false
+	if companion.species < 0:
+		if not companion.bind(self, beast.species):
+			return false
+		companion = beast
+	else:
+		if not second_companion.bind(self, beast.species):
+			return false
+		second_companion = beast
+	return true
+
+func latest_beast() -> Companion:
+	return second_companion if second_companion.species >= 0 else companion
+
+func beast_assist(now:float, target:Vector2) -> int:
+	return companion.assist(self,now,target) + second_companion.assist(self,now,target)
+
+const NORTHERN := [FROST, ECLIPSE]
+const DEFAULT_MANUAL := [0, 1, 2, STAR, FROST]
 const BRANCHES := [FIRE, STEEL, VINE]
+const BOGATYR := 15
+const FALCON := 16
+const OAK := 17
+const LESHY := 18
+const PERUN := 19
+const VELES := 20
+const LAKE_BOOKS := [BOGATYR, FALCON, OAK, LESHY, PERUN, VELES]
+const YIN := 21
+const UNBOUND := 22
+const HAVEN := 23
+const SOUL_BOOKS := [UNBOUND,HAVEN]
+const PASSIVE_BOOKS := [YIN,UNBOUND,HAVEN]
+const STAT_BOOKS := CRAFT_BOOKS + LAKE_BOOKS + PASSIVE_BOOKS
 const ABILITY_LAYOUT := [
 	Vector2i(0, AbilityType.ATTACK),
 	Vector2i(0, AbilityType.DEFENCE),
@@ -80,6 +129,45 @@ const ABILITY_LAYOUT := [
 	Vector2i(CRIMSON, AbilityType.DEFENCE),
 	Vector2i(CRIMSON, AbilityType.MOVEMENT),
 	Vector2i(CRIMSON, AbilityType.ESCAPE),
+	Vector2i(FROST, AbilityType.ATTACK),
+	Vector2i(FROST, AbilityType.DEFENCE),
+	Vector2i(FROST, AbilityType.MOVEMENT),
+	Vector2i(FROST, AbilityType.ESCAPE),
+	Vector2i(FROST, AbilityType.AREA),
+	Vector2i(ECLIPSE, AbilityType.ATTACK),
+	Vector2i(ECLIPSE, AbilityType.DEFENCE),
+	Vector2i(ECLIPSE, AbilityType.MOVEMENT),
+	Vector2i(ECLIPSE, AbilityType.ESCAPE),
+	Vector2i(ECLIPSE, AbilityType.AREA),
+	Vector2i(BOGATYR, AbilityType.ATTACK),
+	Vector2i(BOGATYR, AbilityType.DEFENCE),
+	Vector2i(BOGATYR, AbilityType.MOVEMENT),
+	Vector2i(FALCON, AbilityType.ATTACK),
+	Vector2i(FALCON, AbilityType.DEFENCE),
+	Vector2i(FALCON, AbilityType.MOVEMENT),
+	Vector2i(FALCON, AbilityType.ESCAPE),
+	Vector2i(FALCON, AbilityType.AREA),
+	Vector2i(OAK, AbilityType.ATTACK),
+	Vector2i(OAK, AbilityType.DEFENCE),
+	Vector2i(OAK, AbilityType.MOVEMENT),
+	Vector2i(OAK, AbilityType.ESCAPE),
+	Vector2i(OAK, AbilityType.AREA),
+	Vector2i(LESHY, AbilityType.ATTACK),
+	Vector2i(LESHY, AbilityType.DEFENCE),
+	Vector2i(LESHY, AbilityType.MOVEMENT),
+	Vector2i(LESHY, AbilityType.ESCAPE),
+	Vector2i(PERUN, AbilityType.ATTACK),
+	Vector2i(PERUN, AbilityType.DEFENCE),
+	Vector2i(PERUN, AbilityType.MOVEMENT),
+	Vector2i(PERUN, AbilityType.ESCAPE),
+	Vector2i(PERUN, AbilityType.AREA),
+	Vector2i(PERUN, AbilityType.RITUAL),
+	Vector2i(VELES, AbilityType.ATTACK),
+	Vector2i(VELES, AbilityType.DEFENCE),
+	Vector2i(VELES, AbilityType.MOVEMENT),
+	Vector2i(VELES, AbilityType.ESCAPE),
+	Vector2i(VELES, AbilityType.AREA),
+	Vector2i(VELES, AbilityType.RITUAL),
 ]
 const MANUALS := [
 	{
@@ -169,12 +257,133 @@ const MANUALS := [
 			{"name": "Последняя искра", "description": "При падении здоровья до 25% или ниже уносит от врага.", "range": 30.0, "cooldown": 38.0},
 		],
 	},
+	{
+		"name":"Искусство духовной ковки", "purification":0.56, "ceiling":20,
+		"style":"Создание артефактов и реликвий. Опыт даёт удачная ковка.",
+		"attack":60, "absorption":15, "consciousness":1, "abilities":[],
+	},
+	{
+		"name":"Небесная кузница", "purification":0.75, "ceiling":40,
+		"style":"Высшая ковка. Мастерство общее для обеих техник ковки.",
+		"attack":80, "absorption":20, "consciousness":2, "abilities":[],
+	},
+	{
+		"name":"Сутра вечного льда", "purification":0.82, "ceiling":50,
+		"style":"Защита · Лёд хранит тепло. Ледяной круг открывается на 41-м уровне.",
+		"abilities":[
+			{"name":"Стрела инея","description":"Кристалл летит в ближайшую цель.","cost":65.0,"power":95.0,"prepare":0.7,"range":11.0},
+			{"name":"Ледяная крепость","description":"Грани льда поглощают урон от каждого удара.","cost":150.0,"power":340.0,"duration":5.0,"prepare":0.48,"cooldown":9.0},
+			{"name":"Скольжение по льду","description":"Переносит по ледяной дорожке к курсору.","cost":75.0,"prepare":0.32,"range":24.0,"cooldown":5.0},
+			{"name":"Раскол скорлупы","description":"При падении здоровья до 25% уносит от врага.","range":34.0,"cooldown":29.0},
+			{"name":"Зима тысячи игл","description":"Кольцо острых кристаллов бьёт всех врагов вокруг.","unlock":41,"cost":2100.0,"power":460.0,"prepare":1.1,"range":11.0,"cooldown":14.0},
+		],
+	},
+	{
+		"name":"Затмение души", "purification":0.82, "ceiling":50,
+		"style":"Нападение · Удар требует много ци. Воронка открывается на 41-м уровне.",
+		"abilities":[
+			{"name":"Клык затмения","description":"Серповидный сгусток ци поражает ближайшего врага.","cost":180.0,"power":310.0,"prepare":1.05,"range":12.0},
+			{"name":"Сумрачный покров","description":"Ненадолго поглощает часть каждого удара.","cost":55.0,"power":85.0,"duration":2.5,"prepare":0.24,"cooldown":6.0},
+			{"name":"Теневая тропа","description":"Шаг сквозь тень в сторону курсора.","cost":110.0,"prepare":0.18,"range":29.0,"cooldown":4.5},
+			{"name":"Сброшенная тень","description":"При падении здоровья до 25% тень уносит от врага.","range":31.0,"cooldown":39.0},
+			{"name":"Воронка душ","description":"Спирали тьмы поражают врагов вокруг культиватора.","unlock":41,"cost":3800.0,"power":860.0,"prepare":1.45,"range":9.0,"cooldown":18.0},
+		],
+	},
+	{
+		"name":"Завет лунного зверя", "purification":0.62, "ceiling":30,
+		"style":"Духовный контракт · +12 к совместному удару за уровень. Боевых приёмов нет.",
+		"abilities":[],
+	},
+	{
+		"name":"Богатырская поступь","ceiling":20,"purification":0.54,"attack":55,"absorption":12,"style":"Дружина · +100 здоровья за уровень.",
+		"abilities":[
+			{"name":"Богатырский удар","description":"Дух богатыря бьёт врага вблизи.","cost":32,"power":85,"prepare":0.48,"range":4},
+			{"name":"Кольчуга предков","description":"Кольца щита поглощают каждый удар.","cost":36,"power":90,"prepare":0.25,"cooldown":7,"duration":4},
+			{"name":"Молодецкий наскок","description":"Рывок в выбранную сторону.","cost":40,"prepare":0.23,"range":14,"cooldown":5},
+		],
+	},
+	{
+		"name":"Завет Белого Сокола","ceiling":40,"purification":0.74,"attack":85,"absorption":8,"style":"Сокол · первый удар после пике усилен.",
+		"abilities":[
+			{"name":"Соколиный взмах","description":"Серебряное перо рассекает воздух.","cost":64,"power":130,"prepare":0.4,"range":14},
+			{"name":"Крылья сокола","description":"Белые крылья прикрывают от ударов.","cost":40,"power":80,"prepare":0.25,"cooldown":7,"duration":4},
+			{"name":"Соколиное пике","description":"За 4 с после рывка первая атака получает +350.","cost":70,"prepare":0.23,"range":24,"cooldown":5},
+			{"name":"Взмыть в небеса","description":"Уносит от врага при 25% здоровья.","range":36,"cooldown":36},
+			{"name":"Тысяча белых перьев","description":"Вихрь перьев бьёт врагов вокруг.","cost":1400,"power":320,"prepare":0.82,"range":10,"cooldown":12},
+		],
+	},
+	{
+		"name":"Завет Дубового Щита","ceiling":40,"purification":0.72,"attack":40,"absorption":30,"style":"Дружина · +180 здоровья за уровень.",
+		"abilities":[
+			{"name":"Удар палицы","description":"Тяжёлый удар по ближней цели.","cost":40,"power":90,"prepare":0.52,"range":4},
+			{"name":"Дубовая кора","description":"Древесный панцирь поглощает удары.","cost":120,"power":280,"prepare":0.25,"cooldown":8,"duration":5},
+			{"name":"Таран","description":"Рывок отбрасывает врагов у места удара.","cost":70,"prepare":0.23,"range":12,"cooldown":5},
+			{"name":"Последний оплот","description":"При 25% здоровья щит принимает 3000 урона за 8 с.","range":0,"cooldown":36},
+			{"name":"Стена дружины","description":"Союзники в круге получают поглощение на 6 с. Не складывается.","cost":1600,"power":500,"prepare":0.68,"range":10,"cooldown":18,"duration":6},
+		],
+	},
+	{
+		"name":"Путь Лешего","ceiling":30,"purification":0.65,"attack":45,"absorption":15,"style":"Звери · +25 к удару каждого. На 30-м уровне второй спутник.",
+		"abilities":[
+			{"name":"Терновник","description":"Колючие корни пронзают цель.","cost":56,"power":105,"prepare":0.65,"range":11},
+			{"name":"Живая кора","description":"Живые ветви поглощают урон.","cost":80,"power":150,"prepare":0.25,"cooldown":7,"duration":4},
+			{"name":"Лесная тропа","description":"Шаг через листву к выбранному месту.","cost":70,"prepare":0.23,"range":20,"cooldown":5},
+			{"name":"Обман Лешего","description":"При 25% здоровья оставляет чучело на 4 с. Оно примет следующий удар.","range":26,"cooldown":36},
+		],
+	},
+	{
+		"name":"Гнев Перуна","ceiling":50,"purification":0.8,"attack":120,"absorption":10,"style":"Гром · +500 запаса ци за уровень.",
+		"abilities":[
+			{"name":"Громовая стрела","description":"Разряд поражает одну цель.","cost":170,"power":280,"prepare":0.85,"range":16},
+			{"name":"Грозовой доспех","description":"Ответный разряд бьёт противника в радиусе 12 м.","cost":110,"power":120,"prepare":0.25,"cooldown":7,"duration":4},
+			{"name":"Шаг молнии","description":"Переносит к месту падения молнии.","cost":120,"prepare":0.23,"range":30,"cooldown":5},
+			{"name":"Раскат грома","description":"При 25% здоровья оглушает преследователей на 2 с.","range":28,"cooldown":36},
+			{"name":"Цепная молния","description":"Разряд поражает до пяти разных врагов поблизости.","cost":1800,"power":390,"prepare":0.85,"range":12,"cooldown":10},
+			{"name":"Суд Перуна","description":"Долгий призыв грозы. Молнии поражают всех врагов в круге.","cost":4800,"power":950,"prepare":1.9,"range":13,"cooldown":22},
+		],
+	},
+	{
+		"name":"Тайны Велеса","ceiling":50,"purification":0.81,"attack":65,"absorption":25,"style":"Навь · +2 к духовному сознанию за уровень.",
+		"abilities":[
+			{"name":"Клеймо Велеса","description":"Забирает у цели до 80 ци.","cost":115,"power":120,"prepare":0.58,"range":13},
+			{"name":"Покров Нави","description":"Дым предков поглощает удары.","cost":95,"power":200,"prepare":0.25,"cooldown":7,"duration":4},
+			{"name":"Тропа Нави","description":"Переносит сквозь зелёную дымку.","cost":90,"prepare":0.23,"range":25,"cooldown":5},
+			{"name":"Дым предков","description":"При 25% здоровья скрывает от ударов на 3 с.","range":27,"cooldown":36},
+			{"name":"Призыв предков","description":"Два духа дружинников атакуют врагов в течение 6 с.","cost":1900,"power":180,"prepare":0.92,"range":12,"cooldown":18,"duration":6},
+			{"name":"Врата Нави","description":"Врата на 8 с. Каждую секунду передают владельцу ци врагов.","cost":3500,"power":210,"prepare":1.35,"range":11,"cooldown":24,"duration":8},
+		],
+	},
+	{
+		"name":"Писание девяти печатей Инь","purification":0.64,"ceiling":40,
+		"style":"Управление одной марионеткой через панель Инь [Y]. Нить 1, заслон 11, шаг 21, обратная печать 31.",
+		"attack":10,"absorption":5,"abilities":[],
+	},
+	{
+		"name":"Разрыв цепей","purification":0.65,"ceiling":40,
+		"style":"Удар свободной души. Братство учит сопротивляться печатям.",
+		"attack":42,"absorption":3,"abilities":[],
+	},
+	{
+		"name":"Приют предков","purification":0.60,"ceiling":40,
+		"style":"Память о близких укрепляет защиту свободной души.",
+		"attack":9,"absorption":16,"abilities":[],
+	},
 ]
 const PILLS := ["Пилюля основания", "Пилюля ядра", "Пилюля зарождения души", "Пилюля трансформации души"]
+# Readiness stays a percentage in saves and the chronicle. The knowledge
+# required for 100% depends on the destination realm.
 const BREAKTHROUGH_TARGET := 100.0
+const CORE_REALM := 2
+const CORE_KNOWLEDGE_MULTIPLIER := 10.0
 const BREAKTHROUGH_GATHER_TIME := 1.10
+# Indexed by the current realm. Injury percentages (light, heavy) are conditional on failure.
+const YEARS_AT_RISK := [1, 3, 5, 10]
+const NATURAL_INJURIES := [Vector2i(20, 5), Vector2i(30, 20), Vector2i(40, 30), Vector2i(45, 35)]
+const ASSISTED_INJURIES := [Vector2i.ZERO, Vector2i(20, 15), Vector2i(25, 20), Vector2i(30, 25)]
 enum Transition { UNAVAILABLE, FAILED, SUCCEEDED }
 
+const Equipment = preload("res://spirit_equipment.gd")
+var gear := Equipment.new()
 var rank: int
 var talent: float
 var traits := Traits.new()
@@ -188,10 +397,14 @@ var breakthrough_finish_at := -1.0
 var natural_attempt := false
 var attempt_chance := 0.0
 var lotus_insights := 0
+var concealed := false
 var failed_attempts := 0
+var years_lost := 0
 var pills := PackedInt32Array([0, 0, 0, 0])
 const Alchemy = preload("res://alchemy.gd")
 var alchemy := Alchemy.new()
+const CraftSkill = preload("res://craft_skill.gd")
+var forging := CraftSkill.new()
 const Injury = preload("res://injury.gd")
 var injury := Injury.new()
 # Legacy saves contain only this flag. Those wounds required treatment.
@@ -229,13 +442,23 @@ func _init(initial_rank := 1, initial_talent := 1.0, with_manual := true) -> voi
 func save_state() -> Dictionary:
 	var state := Snapshot.capture(self, SAVE_FIELDS)
 	state.breakthrough_finish_at = breakthrough_finish_at
+	if years_lost > 0:
+		state.years_lost = years_lost
 	if breaking_through():
 		state.natural_attempt = natural_attempt
 		state.attempt_chance = attempt_chance
 	if lotus_insights != 0:
 		state.lotus_insights = lotus_insights
+	if concealed:
+		state.concealed = true
 	state.traits = traits.save_state()
 	state.alchemy = alchemy.save_state()
+	state.forging = forging.save_state()
+	state.equipment = gear.save_state()
+	if companion.species >= 0:
+		state.companion = companion.save_state()
+	if second_companion.species >= 0:
+		state.second_companion = second_companion.save_state()
 	state.injury = injury.save_state()
 	state.insight_day = insight_day
 	state.insight_count = insight_count
@@ -246,8 +469,20 @@ static func empty_scrolls() -> PackedInt32Array:
 	stack.resize(MANUALS.size())
 	return stack
 
+static func expand_loot(bag:Dictionary) -> Dictionary:
+	# Siege depots and travellers' loot carry both indexed inventories.
+	var result := bag
+	for key in ["scrolls","artifacts"]:
+		var size_before:int = PACT if key == "scrolls" else Equipment.FANG
+		if bag.get(key) is PackedInt32Array and (bag[key].size() == size_before or (key == "scrolls" and bag[key].size() in [15,21,22])):
+			if is_same(result,bag):
+				result = bag.duplicate()
+			result[key] = bag[key].duplicate()
+			result[key].resize(MANUALS.size() if key == "scrolls" else Equipment.NAMES.size())
+	return result
+
 static func expand_scrolls(data: Variant) -> Variant:
-	if data is Dictionary and data.get("scrolls") is PackedInt32Array and data.scrolls.size() in [3, 6, 9]:
+	if data is Dictionary and data.get("scrolls") is PackedInt32Array and data.scrolls.size() in [3, 6, 9, 10, 12, 14, 15, 21, 22]:
 		data = data.duplicate()
 		data.scrolls = data.scrolls.duplicate()
 		data.scrolls.resize(MANUALS.size())
@@ -260,9 +495,9 @@ static func expand_scrolls(data: Variant) -> Variant:
 
 func restore_state(state: Variant) -> bool:
 	# Stage 6 saves used three manuals and nine fixed ability IDs.
-	if state is Dictionary and state.get("manual_levels") is PackedInt32Array and state.manual_levels.size() in [3, 6, 9]:
+	if state is Dictionary and state.get("manual_levels") is PackedInt32Array and state.manual_levels.size() in [3, 6, 9, 10, 12, 14, 15, 21, 22]:
 		var old_count: int = state.manual_levels.size()
-		var old_abilities: int = {3: 9, 6: 21, 9: 26}[old_count]
+		var old_abilities: int = {3: 9, 6: 21, 9: 26, 10: 30, 12: 30, 14: 40, 15: 40, 21: ABILITY_LAYOUT.size(), 22: ABILITY_LAYOUT.size()}[old_count]
 		state = state.duplicate()
 		for key in ["manual_levels", "manual_progress", "ability_levels", "ability_experience"]:
 			var manuals: bool = key.begins_with("manual")
@@ -274,6 +509,10 @@ func restore_state(state: Variant) -> bool:
 			if is_active_ability(id):
 				state.ability_levels[id] = 1
 	state = expand_scrolls(state)
+	companion = Companion.new()
+	second_companion = Companion.new()
+	if state is Dictionary and state.has("companion") and not companion.restore(state.companion):
+		return false
 	if not Snapshot.valid(self, state, SAVE_FIELDS) or not alchemy.restore(state.get("alchemy", {})):
 		return false
 	if state.rank < 1 or state.rank > MAX_RANK or state.talent <= 0.0 or state.hp < -SAVED_RESOURCE_EPSILON or state.qi < -SAVED_RESOURCE_EPSILON:
@@ -301,6 +540,11 @@ func restore_state(state: Variant) -> bool:
 	var natural: Variant = state.get("natural_attempt", false)
 	var odds: Variant = state.get("attempt_chance", 0.0)
 	var discoveries: Variant = state.get("lotus_insights", 0)
+	if not state.get("concealed",false) is bool:
+		return false
+	var lost: Variant = state.get("years_lost", 0)
+	if not lost is int or lost < 0 or lost >= LIFESPANS[realm_of(state.rank)]:
+		return false
 	if not natural is bool or not odds is float or not is_finite(odds) or odds < 0.0 or odds > 1.0:
 		return false
 	if not discoveries is int or discoveries < 0 or discoveries >= (1 << Mountains.CENTERS.size()):
@@ -317,14 +561,27 @@ func restore_state(state: Variant) -> bool:
 		return false
 	insight_day = dose_day
 	insight_count = doses
+	if state.has("second_companion"):
+		if state.manual_levels[LESHY] < 30 or companion.species < 0 or not second_companion.restore(state.second_companion):
+			return false
+		if second_companion.species < 0 or (second_companion.uid != 0 and second_companion.uid == companion.uid):
+			return false
 	Snapshot.apply(self, state, SAVE_FIELDS)
+	forging = CraftSkill.new()
+	if state.has("forging") and not forging.restore(state.forging):
+		return false
+	gear = Equipment.new()
+	if state.has("equipment") and not gear.restore(state.equipment,self):
+		return false
 	if state.has("injury") and (not injury.restore_state(state.injury) or injured != state.injured):
 		return false
 	# Older damage calculations could leave a negative float rounding residue.
 	hp = maxf(hp, 0.0)
 	qi = maxf(qi, 0.0)
 	breakthrough_finish_at = finish_at
+	years_lost = lost
 	lotus_insights = discoveries
+	concealed = state.get("concealed",false)
 	natural_attempt = natural and breaking_through()
 	attempt_chance = odds if breaking_through() else 0.0
 	if breaking_through() and attempt_chance == 0.0:
@@ -355,16 +612,31 @@ static func rank_title(cultivation_rank: int) -> String:
 func technique_name() -> String:
 	return MANUALS[active_manual].name if active_manual >= 0 else ""
 
+# Transient, rebound from the unique living puppet when restoring a school.
+var yin_cost:=0
+var yin_guard:Dictionary={}
+
+func consciousness() -> int:
+	return gear.capacity(self) if active_manual >= 0 else 0
+
+func forge_consciousness() -> int:
+	return manual_levels[FORGING] + 2*manual_levels[HEAVENLY_FORGE]
+
 func max_qi() -> float:
 	var stage := realm()
 	var capacity: float = QI_BASE[stage] + QI_PER_LEVEL[stage] * (level() - 1)
-	return capacity * injury.capacity_multiplier()
+	return (capacity + 500.0 * manual_levels[PERUN] + 10000.0 * gear.worn[Equipment.PEARL]) * injury.capacity_multiplier()
 
 func max_hp() -> float:
 	var stage := realm()
-	return 80.0 + 8.0 * rank + 20.0 * talent + 80.0 * stage * stage
+	return 80.0 + 100.0 * manual_levels[BOGATYR] + 180.0 * manual_levels[OAK] + 8.0 * rank + 20.0 * talent + 80.0 * stage * stage + 300.0 * gear.worn[Equipment.HEART]
 
 func take_qi_damage(damage: float, minimum_hp := 0.0) -> Vector2:
+	if not yin_guard.is_empty() and yin_guard.shield and damage>0:
+		yin_guard.shield=false
+		var stopped:=minf(damage,yin_guard.hp+yin_guard.level*25)
+		yin_guard.hp=maxf(0,yin_guard.hp-maxf(0,stopped-yin_guard.level*25))
+		damage-=stopped
 	var previous_qi := qi
 	var previous_hp := hp
 	var health_damage := maxf(0.0, damage - qi)
@@ -379,26 +651,29 @@ static func split_damage(qi_pool: float, health: float, damage: float, minimum_h
 
 func attack() -> float:
 	var stage := realm()
-	return ATTACK_BASE[stage] + ATTACK_PER_LEVEL[stage] * (level() - 1) + alchemy_bonus("attack")
+	return ATTACK_BASE[stage] + ATTACK_PER_LEVEL[stage] * (level() - 1) + craft_bonus("attack") + 500 * gear.worn[Equipment.RING]
 
 func absorption() -> float:
 	var stage := realm()
-	return ABSORPTION_BASE[stage] + ABSORPTION_PER_LEVEL[stage] * (level() - 1) + ice_absorption_bonus() + alchemy_bonus("absorption")
+	return ABSORPTION_BASE[stage] + ABSORPTION_PER_LEVEL[stage] * (level() - 1) + ice_absorption_bonus() + craft_bonus("absorption") + 300 * gear.worn[Equipment.SHELL] + 220 * gear.worn[Equipment.WINTER_HEART]
 
-func alchemy_bonus(stat: String) -> int:
+func craft_bonus(stat: String) -> int:
 	var bonus := 0
-	for i in ALCHEMY_BOOKS:
+	for i in STAT_BOOKS:
 		bonus += manual_levels[i] * int(MANUALS[i][stat])
 	return bonus
 
 func combat_manual() -> int:
-	if active_manual not in ALCHEMY_BOOKS:
+	if active_manual != PACT and active_manual not in PASSIVE_BOOKS and active_manual not in CRAFT_BOOKS:
 		return active_manual
 	var best := -1
 	for i in MANUALS.size():
 		if manual_levels[i] > 0 and not MANUALS[i].abilities.is_empty() and (best < 0 or manual_levels[i] > manual_levels[best]):
 			best = i
 	return best
+
+func forge_level() -> int:
+	return maxi(manual_levels[FORGING],manual_levels[HEAVENLY_FORGE])
 
 func alchemy_level() -> int:
 	return maxi(manual_levels[ALCHEMY], manual_levels[SOUL_ALCHEMY])
@@ -409,15 +684,17 @@ func ice_absorption_bonus() -> int:
 	return 4 * units
 
 func knowledge_bonus_percent() -> float:
-	return total_manual_levels() + 0.2 * manual_levels[SOUL_ALCHEMY]
+	return total_manual_levels() + 0.2 * (manual_levels[SOUL_ALCHEMY]+manual_levels[HEAVENLY_FORGE]) + 10 * gear.worn[Equipment.JADE]
 
 func movement_bonus_percent(manual_index := -1) -> float:
-	var levels := total_manual_levels() if manual_index == -1 else manual_levels[manual_index]
+	if manual_index in FORGE_BOOKS:
+		return 0.0
+	var levels := total_manual_levels()-manual_levels[FORGING]-manual_levels[HEAVENLY_FORGE] if manual_index == -1 else manual_levels[manual_index]
 	var extra := 0.1 * manual_levels[SOUL_ALCHEMY] if manual_index in [-1, SOUL_ALCHEMY] else 0.0
-	return levels * MOVEMENT_BONUS_PERCENT_PER_MANUAL_LEVEL + extra
+	return levels * MOVEMENT_BONUS_PERCENT_PER_MANUAL_LEVEL + extra + (15 * gear.worn[Equipment.BOOTS] if manual_index == -1 else 0)
 
 func movement_speed_multiplier() -> float:
-	return 1.0 + movement_bonus_percent() * 0.01
+	return 1.0 + (movement_bonus_percent() + max(companion.pace(rank), second_companion.pace(rank))) * 0.01
 
 func total_manual_levels() -> int:
 	var levels := 0
@@ -427,10 +704,29 @@ func total_manual_levels() -> int:
 
 func knowledge_target(manual_index := -1) -> float:
 	var index := active_manual if manual_index == -1 else manual_index
-	return 0.0 if index < 0 else 24.0 + 6.0 * manual_levels[index]
+	if index < 0:
+		return 0.0
+	var current := manual_levels[index]
+	# A veteran relearning the early levels still pays their original cost.
+	return (24.0 + 6.0 * current) * knowledge_multiplier(current + 1)
+
+static func knowledge_multiplier(target_rank: int) -> float:
+	return CORE_KNOWLEDGE_MULTIPLIER if target_rank > CORE_REALM * LEVELS_PER_REALM else 1.0
+
+static func breakthrough_cost(from_realm: int) -> float:
+	return BREAKTHROUGH_TARGET * knowledge_multiplier((from_realm + 1) * LEVELS_PER_REALM + 1)
+
+func add_readiness(knowledge: float) -> float:
+	var cost_per_point := knowledge_multiplier(rank + 1)
+	var used := minf(knowledge, (BREAKTHROUGH_TARGET - breakthrough) * cost_per_point)
+	breakthrough = minf(BREAKTHROUGH_TARGET, breakthrough + used / cost_per_point)
+	return used
+
+static func unlock_at(id: int) -> int:
+	return ability_definition(id).get("unlock", ABILITY_UNLOCK_LEVELS[ability_kind(id)])
 
 func ability_unlocked(manual_index: int, kind: int) -> bool:
-	return ability_id(manual_index, kind) >= 0 and manual_levels[manual_index] >= ABILITY_UNLOCK_LEVELS[kind]
+	return knows_ability(ability_id(manual_index,kind))
 
 static func ability_id(manual_index: int, kind: int) -> int:
 	return ABILITY_LAYOUT.find(Vector2i(manual_index, kind))
@@ -451,7 +747,11 @@ static func aims_away_from_cursor(id: int) -> bool:
 	return id == ICE_MOVEMENT
 
 func knows_ability(id: int) -> bool:
-	return id >= 0 and id < ABILITY_LAYOUT.size() and ability_unlocked(ability_manual(id), ability_kind(id))
+	if id < 0 or id >= ABILITY_LAYOUT.size():
+		return false
+	# The layout entry already proves this manual has the requested skill.
+	var slot: Vector2i = ABILITY_LAYOUT[id]
+	return manual_levels[slot.x] >= unlock_at(id)
 
 func ability_mastery(id: int) -> int:
 	return ability_levels[id] if is_active_ability(id) and knows_ability(id) else 0
@@ -487,7 +787,7 @@ func ability_range(id: int) -> float:
 	match ability_kind(id):
 		AbilityType.MOVEMENT:
 			return base_range + 0.15 * maxi(ability_mastery(id) - 1, 0)
-		AbilityType.ESCAPE, AbilityType.AREA:
+		AbilityType.ESCAPE, AbilityType.AREA, AbilityType.RITUAL:
 			return base_range
 	return base_range + 0.06 * (ability_mastery(id) - 1)
 
@@ -526,7 +826,9 @@ func practice_ability(id: int, days: float, density: float, terrain_bonus := 0.0
 func learn_manual(index: int) -> bool:
 	if index < 0 or index >= MANUALS.size() or manual_levels[index] > 0:
 		return false
+	var ratio := hp / max_hp()
 	manual_levels[index] = 1
+	hp = max_hp() * ratio
 	if active_manual < 0:
 		active_manual = index
 	return true
@@ -543,13 +845,14 @@ func natural_qi_rate(density: float, terrain_bonus := 0.0, artifact_bonus := 0.0
 func purified_qi_rate(density: float, terrain_bonus := 0.0, artifact_bonus := 0.0) -> float:
 	if active_manual < 0:
 		return 0.0
-	return natural_qi_rate(density, terrain_bonus, artifact_bonus) * MANUALS[active_manual].purification
+	return natural_qi_rate(density, terrain_bonus, artifact_bonus) * MANUALS[active_manual].purification * (1.0 + 0.2 * gear.worn[Equipment.SPRING])
 
 func practice_rate(density: float, terrain_bonus: float, artifact_bonus: float, manual: int, skill: bool) -> float:
 	var base := 24.0 * BASE_CULTIVATION_SPEED * talent
 	# Manual practice uses all qi processed, even when the reserve is full.
 	# Skill study keeps its own aptitude and is independent of the selected school.
-	var flow := natural_qi_rate(density, terrain_bonus, artifact_bonus) / (DAILY_INTAKE * max_qi())
+	var intake := DAILY_INTAKE * max_qi()
+	var flow := (intake * maxf(0.0, density) * maxf(0.0, 1.0 + terrain_bonus + artifact_bonus)) / intake
 	if not skill:
 		flow *= MANUALS[manual].purification / MANUALS[0].purification
 	var affinity := 1.0 + traits.practice_bonus(manual, skill) * 0.01
@@ -623,9 +926,7 @@ func gain_knowledge(amount: float) -> float:
 	var remaining := amount
 	while remaining > 0.000000001 and can_gain_knowledge():
 		if awaiting_breakthrough():
-			var gained := minf(remaining, BREAKTHROUGH_TARGET - breakthrough)
-			breakthrough += gained
-			remaining -= gained
+			remaining -= add_readiness(remaining)
 			break
 		var needed := knowledge_target() - manual_progress[active_manual]
 		var gained := minf(remaining, maxf(0.0, needed))
@@ -638,6 +939,8 @@ func gain_knowledge(amount: float) -> float:
 func practice(days: float, density: float, terrain_bonus := 0.0, artifact_bonus := 0.0) -> void:
 	if active_manual < 0 or days <= 0.0 or density <= 0.0:
 		return
+	companion.grow(days)
+	second_companion.grow(days)
 	var manual := active_manual
 	while days > 0.000000001:
 		var rate := manual_knowledge_rate(density, terrain_bonus, artifact_bonus)
@@ -646,7 +949,7 @@ func practice(days: float, density: float, terrain_bonus := 0.0, artifact_bonus 
 				recover_qi(days, density, terrain_bonus, artifact_bonus)
 			return
 		if awaiting_breakthrough():
-			breakthrough = minf(BREAKTHROUGH_TARGET, breakthrough + rate * days)
+			add_readiness(rate * days)
 			recover_qi(days, density, terrain_bonus, artifact_bonus)
 			return
 		var needed := knowledge_target() - manual_progress[manual]
@@ -660,17 +963,19 @@ func practice(days: float, density: float, terrain_bonus := 0.0, artifact_bonus 
 
 func advance_manual_level(manual: int) -> void:
 	manual_progress[manual] = 0.0
+	var health_ratio := hp / max_hp()
 	manual_levels[manual] += 1
 	if manual_levels[manual] > rank:
-		var health_ratio := hp / max_hp()
 		rank += 1
-		hp = max_hp() * health_ratio
+	hp = max_hp() * health_ratio
 
 func recover_qi(days: float, density: float, terrain_bonus := 0.0, artifact_bonus := 0.0) -> void:
-	qi = minf(max_qi(), qi + purified_qi_rate(density, terrain_bonus, artifact_bonus) * days)
+	var capacity := max_qi()
+	if qi != capacity:
+		qi = minf(capacity, qi + purified_qi_rate(density, terrain_bonus, artifact_bonus) * days)
 
 func ready_for_pill() -> bool:
-	return awaiting_breakthrough() and hp > 0.0 and not injured and realm() < PILLS.size() and breakthrough >= BREAKTHROUGH_TARGET
+	return breakthrough >= BREAKTHROUGH_TARGET and hp > 0.0 and not injured and realm() < PILLS.size() and awaiting_breakthrough()
 
 func can_break_through(use_pill := true) -> bool:
 	if breaking_through() or not ready_for_pill():
@@ -710,6 +1015,9 @@ func chance(at_lotus := false) -> float:
 func natural_chance(at_lotus := false) -> float:
 	return (10.0 + 0.5 * traits.root_bonus(active_manual) + (10.0 if at_lotus else 0.0)) / 100.0
 
+func failure_injuries(use_pill: bool) -> Vector2i:
+	return ASSISTED_INJURIES[realm()] if use_pill else NATURAL_INJURIES[realm()]
+
 func attempt_breakthrough(roll: float, injury_roll: float, use_pill := true) -> Transition:
 	return resolve_breakthrough(roll, injury_roll, use_pill, chance() if use_pill else natural_chance())
 
@@ -723,11 +1031,18 @@ func resolve_breakthrough(roll: float, injury_roll: float, use_pill: bool, succe
 	if success_chance < 1.0 and roll >= success_chance:
 		if use_pill:
 			failed_attempts += 1
-		if realm() == 1 and injury_roll < 0.35:
-			injury.suffer(Injury.Severity.HEAVY if injury_roll < 0.15 else Injury.Severity.LIGHT)
+		else:
+			years_lost += YEARS_AT_RISK[realm()]
+		var risk := failure_injuries(use_pill)
+		if injury_roll < (risk.x + risk.y) / 100.0:
+			injury.suffer(Injury.Severity.HEAVY if injury_roll < risk.y / 100.0 else Injury.Severity.LIGHT)
 			qi = minf(qi, max_qi())
 		return Transition.FAILED
 	rank += 1
+	companion.grow(10.0)
+	second_companion.grow(10.0)
+	if rank == 41 and MANUALS[active_manual].ceiling >= rank:
+		manual_levels[active_manual] = rank
 	failed_attempts = 0
 	hp = max_hp()
 	return Transition.SUCCEEDED

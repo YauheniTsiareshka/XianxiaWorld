@@ -5,7 +5,7 @@ const Funds = preload("res://resident_finances.gd")
 const Market = preload("res://region_market.gd")
 const CITY := Funds.CITY
 const TASKS := [&"broker_meet", &"broker_shop", &"broker_deliver", &"broker_refund"]
-const GOODS := [Market.Item.QI_TEMPERING, Market.Item.ICE_FOUNDATION, Market.Item.FOUNDATION_PILL, Market.Item.CORE_PILL]
+const GOODS := [Market.Item.QI_TEMPERING, Market.Item.ICE_FOUNDATION, Market.Item.FOUNDATION_PILL, Market.Item.CORE_PILL, Market.LIFE_FIRST, Market.LIFE_FIRST + 1, Market.LIFE_FIRST + 2]
 const REACH := 3.2
 const FEE_PERCENT := 20
 
@@ -51,12 +51,14 @@ static func fee(price: int) -> int:
 
 static func has_item(person: Resident, item: int) -> bool:
 	var offer: Dictionary = Market.CATALOG[item]
+	if offer.kind == &"longevity":
+		return person.life.goods[offer.index] > 0
 	return person.scrolls[offer.index] > 0 if offer.kind == &"manual" else person.breakthrough_pills[offer.index] > 0
 
 static func order_for(buyer: Resident, market: Market) -> int:
 	if not buyer.alive or buyer.task != &"outlaw" or buyer.rival != null:
 		return -1
-	var item := Funds.purchase(buyer, market) if buyer.cultivation != null else Market.Item.QI_TEMPERING
+	var item := Funds.purchase(buyer, market) if buyer.cultivation != null or buyer.life.needs_pill(null) else Market.Item.QI_TEMPERING
 	if item not in GOODS or has_item(buyer, item):
 		return -1
 	var cost := market.price_at(CITY, item)
@@ -136,7 +138,8 @@ func advance(s, p: Resident) -> void:
 			var sale: Dictionary = s.market.buy(CITY, offer.id, p.silver)
 			if not sale.is_empty():
 				p.silver -= sale.price
-				s.store_item(p, "scrolls" if offer.kind == &"manual" else "pills", offer.index)
+				var key := "scrolls" if offer.kind == &"manual" else "pills"
+				s.store_item(p, "longevity" if offer.kind == &"longevity" else key, offer.index)
 				p.task = &"broker_deliver"
 		if p.task == &"broker_shop":
 			p.task = &"broker_refund"
@@ -169,6 +172,10 @@ func advance(s, p: Resident) -> void:
 			buyer.scrolls[offer.index] += 1
 			if buyer.cultivation != null:
 				s.use_owned_manual(buyer)
+		elif offer.kind == &"longevity":
+			p.life.goods[offer.index] -= 1
+			buyer.life.goods[offer.index] += 1
+			s.take_longevity(buyer)
 		else:
 			p.breakthrough_pills[offer.index] -= 1
 			buyer.breakthrough_pills[offer.index] += 1

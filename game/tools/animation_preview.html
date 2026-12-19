@@ -91,17 +91,19 @@
   <header>
     <div>
       <h1>Галерея анимаций</h1>
-      <p>Сянся Ворлд · кадры из игры</p>
+      <p>Сянся Ворлд · Нажми на приём, чтобы повторить его с начала.</p>
     </div>
   </header>
   <div class="toolbar">
     <div id="filters" class="group" role="group" aria-label="Раздел галереи">
+      <button type="button" data-filter="Север" aria-pressed="false">Вечная Зима</button>
       <button type="button" data-filter="Все" aria-pressed="true">Все</button>
       <button type="button" data-filter="Персонажи" aria-pressed="false">Персонажи</button>
       <button type="button" data-filter="Медитация" aria-pressed="false">Медитация</button>
       <button type="button" data-filter="Прорывы" aria-pressed="false">Прорывы</button>
       <button type="button" data-filter="Дикие звери" aria-pressed="false">Дикие звери</button>
       <button type="button" data-filter="Умения" aria-pressed="false">Умения</button>
+      <button type="button" data-filter="Артефакты" aria-pressed="false">Артефакты</button>
     </div>
     <div class="group" role="group" aria-label="Воспроизведение">
       <button type="button" id="play">Пауза</button>
@@ -120,6 +122,20 @@
   const grid = document.getElementById("grid");
   const play = document.getElementById("play");
   const rates = document.querySelectorAll("[data-rate]");
+  if (data.clips.every(clip => clip.icon)) {
+    document.title = "Белозерье · Боевые приёмы";
+    document.querySelector("h1").textContent = "Белозерье · Боевые приёмы";
+    const group = document.getElementById("filters");
+    group.replaceChildren();
+    for (const name of ["Все", ...new Set(data.clips.map(clip => clip.category))]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.filter = name;
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(name === "Все"));
+      group.append(button);
+    }
+  }
   const filters = document.querySelectorAll("[data-filter]");
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const cards = [];
@@ -141,6 +157,7 @@
     for (const entry of entries) {
       const card = cards[Number(entry.target.dataset.index)];
       card.onScreen = entry.isIntersecting;
+      if (card.onScreen && !card.image.src) card.image.src = card.clip.image;
       if (card.onScreen) showFrame(card);
     }
   });
@@ -165,6 +182,13 @@
     stage.append(canvas, replay);
     meta.className = "meta";
     heading.textContent = clip.title;
+    if (clip.icon) {
+      const icon = document.createElement("img");
+      icon.src = "data:image/png;base64," + clip.icon;
+      icon.alt = "";
+      icon.style.cssText = "width:24px;height:24px;vertical-align:middle;margin-right:8px";
+      heading.prepend(icon);
+    }
     description.textContent = clip.caption;
     meta.append(heading, description);
     element.append(stage, meta);
@@ -183,7 +207,6 @@
       showFrame(card);
     };
     image.onerror = () => { document.getElementById("error").hidden = false; };
-    image.src = clip.image;
     stage.addEventListener("click", () => {
       card.time = 0;
       showFrame(card);
@@ -223,9 +246,13 @@
     button.addEventListener("click", () => {
       const section = button.dataset.filter;
       for (const option of filters) option.setAttribute("aria-pressed", String(option === button));
-      for (const card of cards) card.element.hidden = section !== "Все" && card.clip.category !== section;
+      for (const card of cards) {
+        const north = /Сутра вечного льда|Затмение души/.test(card.clip.caption) || card.clip.title === "Ледяное зеркало";
+        card.element.hidden = section === "Север" ? !north : section !== "Все" && card.clip.category !== section;
+      }
     });
   }
+  document.querySelector('[data-filter="Умения"]').click();
   requestAnimationFrame(tick);
 </script>
 </body>

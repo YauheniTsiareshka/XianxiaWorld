@@ -118,7 +118,7 @@ func run() -> void:
 	elder = sim.society.sect.find_member(&"elder", Cultivation.VINE)
 	check(not sim.study_library_manual(elder, Cultivation.FIRE) and sim.merits.balance == 80, "No duplicate manual charge")
 	check(menu.start(elder), "Library dialogue")
-	for action in [3, 1, 2, 0]:
+	for action in [3, 1, 3, 0]:
 		menu.choose(action)
 	check(sim.hero.manual_levels[Cultivation.STEEL] == 1 and sim.merits.balance == 0, "Study second branch")
 	check(sim.admission.branch == Cultivation.FIRE and sim.hero.active_manual == Cultivation.FIRE, "Original branch preserved")

@@ -58,6 +58,8 @@ func run() -> void:
 	model.society.now = model.elapsed
 	model.society.last_day = 270
 	model.society.next_ferry = 273
+	# Catch up the other regions before recording the population at day 270.
+	model.advance_regions()
 	model.hero = Cultivation.new(21)
 	model.hero.hp = 311.0
 	model.hero.qi = 441.0
@@ -68,7 +70,7 @@ func run() -> void:
 	model.medicines[1] = 6
 	model.scrolls[1] = 1
 	model.herbs[3] = 2
-	model.beast_materials = PackedInt32Array([2, 0, 0, 1, 1, 1, 2])
+	model.beast_materials = PackedInt32Array([2, 0, 0, 1, 1, 1, 2, 1, 0, 1, 2])
 	model.silver = 671
 	model.society.treasuries[0] = 250
 	model.society.treasuries[1] = 762
@@ -102,6 +104,10 @@ func run() -> void:
 	var world_seed: String = model.seed
 	var save_path := GameSave.path_for(directory, view.source_path, world_seed)
 	var expected_society := model.society.save_state()
+	var expected_migration := model.migration.save_state()
+	var expected_capacity := model.society.capacity.duplicate()
+	var expected_funds := model.market.funds.duplicate()
+	var expected_treasuries := model.society.treasuries.duplicate()
 	var expected_animals := model.wildlife.save_state(model.society.all_people)
 	var expected_fog := model.fog_cells.duplicate()
 	view._process(299.0)
@@ -131,6 +137,9 @@ func run() -> void:
 	var restored: Sim = reopened.simulation
 	reopened._physics_process(3.0)
 	reopened._process(300.0)
+	if restored.migration.save_state()!=expected_migration or restored.society.capacity!=expected_capacity:
+		fail("New villages, camps, travel and housing must survive a restart.")
+		return
 	if restored.elapsed != dawn or reopened.terrain_view.can_process():
 		fail("Loading a save must freeze both the world clock and player input until resuming.")
 		return
@@ -143,10 +152,10 @@ func run() -> void:
 	if restored.fog_cells != expected_fog or restored.hero.pills[0] != 3 or restored.medicines[1] != 6 or restored.herbs[3] != 2 or restored.scrolls[1] != 1 or restored.hero.hp != 311.0 or restored.hero.qi != 441.0:
 		fail("The backpack, stats and fog must survive a restart.")
 		return
-	if restored.beast_materials != PackedInt32Array([2, 0, 0, 1, 1, 1, 2]):
+	if restored.beast_materials != PackedInt32Array([2, 0, 0, 1, 1, 1, 2, 1, 0, 1, 2]):
 		fail("Hides, fangs and cores must survive a restart in the backpack.")
 		return
-	if restored.society.treasuries != PackedInt32Array([250, 762, 491]) or restored.market.funds != PackedInt32Array([55, 925, 376]) or restored.residents[14].rival != restored.residents[15] or restored.residents[14].silver != 314:
+	if restored.society.treasuries != expected_treasuries or restored.market.funds != expected_funds or restored.residents[14].rival != restored.residents[15] or restored.residents[14].silver != 314:
 		fail("Town treasuries, market accounts and resident relationships must survive a restart.")
 		return
 	var changed := difference(restored.society.save_state(), expected_society, "society")
@@ -329,14 +338,14 @@ func check_legacy_clock() -> String:
 	return ""
 
 func check_ridges(model: Sim) -> String:
-	if model.town.ridges.size() != 2:
-		return "The working region must have two mountain ridges."
+	if model.town.ridges.size() != Sim.Mountains.DOORS.size():
+		return "Each cave needs a mountain ridge."
 	for ridge in model.town.ridges:
 		var bounds: Rect2 = ridge.bounds
 		var left := Vector2(bounds.position.x - 3.0, bounds.get_center().y)
 		var right := Vector2(bounds.end.x + 3.0, left.y)
 		if not model.town.ridge_crossed(left, right) or model.is_regional_land(bounds.get_center()):
-			return "Both mountain ridges must block terrain traversal."
+			return "Each mountain ridge must block terrain traversal."
 		var blink := model.teleport_landing(left, Vector2.RIGHT, left.distance_to(right))
 		if not blink.is_finite() or model.town.ridge_crossed(left, blink, Sim.FOOT_RADIUS):
 			return "A teleport must stop on the near side of a ridge."

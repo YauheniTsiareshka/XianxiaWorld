@@ -57,6 +57,8 @@ func run() -> void:
 	sim.market.shortages[1] = 3.0
 	check_choice(merchant, 2, "Unreported price rise stays unknown")
 	prices(1, 3.0)
+	check_choice(merchant, 2, "Moderate bids cannot cover the longer eastern road")
+	prices(1, 5.0)
 	check_choice(merchant, 1, "High bids outweigh the distance")
 	prices(1, 3.0, 297)
 	check(s.estimate_trip(merchant, 1).buy == 1, "Only one unit is affordable to the buyer")

@@ -38,10 +38,17 @@ func check_brewing() -> void:
 	var budget: int = shop.funds[0]
 	sim.herbs = PackedInt32Array([6, 2, 2, 0])
 	shop.herb_stock[0] = PackedInt32Array([0, 0, 2, 0])
+	var preview := Market.Alchemy.new()
+	check(preview.restore(shop.brewer(0).save_state()),"Copy current brewing skill")
+	var batches := preview.batches
+	var expected := shop.stock[0][Market.Item.MEDICINE_FIRST]
+	for attempt in 2:
+		expected += int(shop.batch(0,0,preview))
 	var quote: Dictionary = shop.herb_quote(0, 0, 4)
+	check(shop.brewer(0).batches==batches,"Quote does not consume brewing rolls")
 	check(quote.total == 90 and shop.herb_stock[0][2] == 2, "Brewing during purchase raises later bids without consuming the preview")
 	check(sim.sell_herbs(0, 0, 4, 90), "Sell excess bloodleaf")
-	check(shop.stock[0][Market.Item.MEDICINE_FIRST] == 7 and shop.herb_stock[0][2] == 0, "Two remedies brewed")
+	check(shop.stock[0][Market.Item.MEDICINE_FIRST] == expected and shop.brewer(0).batches==batches+2 and shop.herb_stock[0][2] == 0, "Two attempts at current skill")
 	check(shop.funds[0] == budget - 90 and sim.market_deliver(0) and shop.funds[0] == budget - 90, "Reserved order still pays exactly once")
 	shop.funds[0] = 0
 	sim.herbs[0] = 2

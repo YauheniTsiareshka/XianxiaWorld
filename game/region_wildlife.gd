@@ -2,11 +2,15 @@ extends RefCounted
 
 signal beast_damage(point: Vector2, losses: Vector2)
 signal beast_defeated(beast: Beast)
+signal rescue(target: Variant, attacker: Variant, point: Vector2)
+signal beast_slain(id: int, attacker: Variant)
 signal attack_started(source: Vector2, target: Vector2)
 
 const Cultivation = preload("res://cultivation_state.gd")
 const WalkingCollision = preload("res://walking_collision.gd")
 
+const Town = preload("res://region17_town.gd")
+const ANCIENT_RANKS := [21, 23, 25, 26, 28, 30]
 const INITIAL_DENS := 10
 const FOX_DENS := 2
 const EXTRA_DENS := 6
@@ -26,6 +30,12 @@ const CYCLE_DAYS := 30
 const RAID_SIZE := 50
 const BEAST_HEART := "Сердце зверя"
 const STEP := 0.125
+const SLEEP := 60.0
+const CULTIVATE := 30.0
+const ROAM := 10.0
+const HUNT := 3.0
+const RAID := 2.0
+const PURSUE := 0.5
 # 1 MiB of tile samples. Evict one old block at a time as the packs travel.
 const BLOCK_SIDE := 32
 const CACHE_BLOCKS := 1024
@@ -73,6 +83,14 @@ class Beast:
 	var berserk := false
 	var target: Variant
 	var search_at := 0.0
+	var pursuit_goal := Vector2.INF
+	var wander_at := 0.0
+	var patrol_at := 0.0
+	var resting := false
+	# Static terrain can reject the same five moves for an entire raid.
+	var blocked_from := Vector2.INF
+	var blocked_goal := Vector2.INF
+	var retry_at := 0.0
 	var attack_at := 0.0
 	var facing := Vector2.DOWN
 	var attack_facing := Vector2.DOWN
@@ -85,6 +103,8 @@ class Beast:
 		return SPECIES_STATS[kind].attack + 13.0 * rank + (15.0 if berserk else 0.0)
 
 	func display_name(leader := false) -> String:
+		if starting_rank >= ANCIENT_RANKS[0]:
+			return "Древний " + SPECIES_NAMES[kind].to_lower()
 		return SPECIES_NAMES[kind] + (" · Вожак" if leader else "")
 
 	func max_hp() -> float:
@@ -127,6 +147,10 @@ class Den:
 		return 25.0 + 1.8 * beasts.size()
 
 var threaded := true
+# Optional headless counters. Patrol workers and shared work stay outside these timings.
+var profile_active:=false
+var active_us:={}
+var active_steps:={}
 var open_area: Callable
 var parallel_batches := 0
 var _region := PackedVector2Array()
@@ -175,6 +199,33 @@ func setup(region: PackedVector2Array, land: Callable, cities: PackedVector2Arra
 			_add_den(point, "wolf" if index % 2 == 0 else "bear", day)
 	_seed_fox_dens(day)
 	_seed_extra_dens(day)
+	_seed_ancients(day)
+
+func _seed_ancients(day: int) -> void:
+	var sites: Array[Den] = []
+	for den: Den in _dens.values():
+		if den.kind == "fox" or Town.Roster.SECTS.any(func(s): return den.point.distance_to(s.court) < 225):
+			continue
+		var remote := true
+		for city in _cities:
+			if city.distance_to(den.point) < 225:
+				remote = false
+				break
+		if remote:
+			sites.append(den)
+	var original_state := _random.state
+	# Seed three hunts around the sects for one recipe, then place the rest in the wilderness.
+	for i in mini(sites.size(), ANCIENT_RANKS.size()):
+		var court: Vector2 = Town.Roster.SECTS[i % Town.Roster.SECT_COUNT].court
+		var best := sites[0]
+		for den in sites:
+			var distance := court.distance_squared_to(den.point)
+			var current := court.distance_squared_to(best.point)
+			if (distance < current if i < 3 else distance > current):
+				best = den
+		_spawn_beasts(best, day, ANCIENT_RANKS[i], 1)
+		sites.erase(best)
+	_random.state = original_state
 
 func _seed_extra_dens(day: int) -> void:
 	if _region.size() < 3 or not _land.is_valid():
@@ -230,6 +281,8 @@ func save_state(people: Array) -> Dictionary:
 			"starting_rank": beast.starting_rank,
 			"rank": beast.rank, "hp": beast.hp, "qi": beast.qi, "point": beast.point, "previous": beast.previous,
 			"destination": beast.destination, "berserk": beast.berserk, "target": target,
+			"pursuit_goal": beast.pursuit_goal,
+			"wander_at": beast.wander_at, "patrol_at": beast.patrol_at, "resting": beast.resting,
 			"search_at": beast.search_at, "attack_at": beast.attack_at, "waypoint": beast.waypoint,
 		})
 	return {
@@ -339,7 +392,9 @@ func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, peo
 	if record.born < 0 or record.born > day or record.rank < 0 or record.rank > 30:
 		return null
 	var starting_rank: Variant = 0 if legacy else record.get("starting_rank")
-	if not starting_rank is int or (starting_rank != 0 and (den.kind != "fox" or starting_rank != FOX_FOUNDER_RANK or starting_rank > record.rank)):
+	if not starting_rank is int or starting_rank > record.rank:
+		return null
+	if starting_rank != 0 and (starting_rank != FOX_FOUNDER_RANK if den.kind == "fox" else starting_rank not in ANCIENT_RANKS):
 		return null
 	if not is_finite(record.hp) or record.hp <= 0.0 or record.berserk != (den.hp == 0.0):
 		return null
@@ -378,6 +433,19 @@ func _restore_beast(record: Dictionary, den: Den, day: int, next_beast: int, peo
 	beast.destination = record.destination
 	beast.berserk = record.berserk
 	beast.target = target
+	var patrol: Variant = record.get("patrol_at", 0.0)
+	if not patrol is float or not _is_timer(patrol) or not record.get("resting", false) is bool:
+		return null
+	var pursuit: Variant = record.get("pursuit_goal", Vector2.INF)
+	if not pursuit is Vector2 or (pursuit != Vector2.INF and not pursuit.is_finite()):
+		return null
+	beast.pursuit_goal = pursuit
+	var wander: Variant = record.get("wander_at", 0.0)
+	if not wander is float or not _is_timer(wander):
+		return null
+	beast.wander_at = wander
+	beast.patrol_at = patrol
+	beast.resting = record.get("resting", false)
 	beast.search_at = record.search_at
 	beast.attack_at = record.attack_at
 	beast.waypoint = record.waypoint
@@ -456,13 +524,67 @@ func advance(delta: float, day: int, observers: Variant = null, hero := Vector2.
 	else:
 		for job in batch.jobs:
 			job.run()
+	var groups := split_march(active, positions, hero, ticks if observers != null else 0)
 	for tick in ticks:
 		_clock += STEP
-		for den in active:
+		for i in active.size():
+			var den := active[i]
 			if den.raid_city >= 0 and _clock >= den.raid_ends:
 				_stop_raid(den)
-			for beast in den.beasts:
+			var started:=Time.get_ticks_usec() if profile_active else 0
+			for beast: Beast in groups[i]:
 				_advance_beast(beast, den)
+			if profile_active:
+				active_us[den.kind]=active_us.get(den.kind,0)+Time.get_ticks_usec()-started
+				active_steps[den.kind]=active_steps.get(den.kind,0)+groups[i].size()
+
+# Residents stay in place during the internal 1/8 s wildlife steps. A raid
+# farther than the maximum travel plus sight radius from anyone can march
+# directly on certified open ground. Near towns and terrain use normal steps.
+const MARCH_CELL := 64.0
+
+func split_march(active: Array[Den], positions: PackedVector2Array, hero: Vector2, ticks: int) -> Array[Array]:
+	var groups: Array[Array] = []
+	var duration := ticks * STEP
+	var occupied := {}
+	var batch := ticks >= 4 and duration <= 5.0 and open_area.is_valid()
+	if batch:
+		for point in positions:
+			occupied[Vector2i((point / MARCH_CELL).floor())] = true
+	for den in active:
+		if not batch or den.raid_city < 0 or den.raid_ends <= _clock + duration:
+			groups.append(den.beasts)
+			continue
+		var detailed: Array[Beast] = []
+		for b in den.beasts:
+			if not march(b, den, occupied, hero, duration):
+				detailed.append(b)
+		groups.append(detailed)
+	return groups
+
+func march(b: Beast, den: Den, occupied: Dictionary, hero: Vector2, duration: float) -> bool:
+	if b.target != null or b.berserk or is_finite(b.windup_until) or _clock - b.hurt_at < 4.0:
+		return false
+	var travel := b.speed() * duration
+	var goal := den.route[b.waypoint]
+	if travel + 16.0 >= MARCH_CELL or b.point.distance_to(hero) <= HERO_RADIUS + travel \
+			or b.point.distance_to(_cities[den.raid_city]) <= travel + RAID_REACH \
+			or b.point.distance_to(goal) <= travel + 2.0:
+		return false
+	var cell := Vector2i((b.point / MARCH_CELL).floor())
+	for x in range(cell.x - 1, cell.x + 2):
+		for y in range(cell.y - 1, cell.y + 2):
+			if occupied.has(Vector2i(x, y)):
+				return false
+	if not open_area.call(b.point, travel):
+		return false
+	b.face_toward(goal)
+	b.previous = b.point.move_toward(goal, travel - b.speed() * STEP)
+	b.point = b.point.move_toward(goal, travel)
+	b.search_at = _clock + duration
+	b.patrol_at = 0.0
+	b.resting = false
+	return true
 
 func _detail(den: Den, positions: PackedVector2Array, hero: Vector2) -> int:
 	if den.raid_city >= 0 or den.hp <= 0.0 or den.claimed:
@@ -507,6 +629,15 @@ class Patrol:
 		count = steps
 		world_seed = key
 
+	static func rest_time(beast: Beast, home: Vector2, seconds: float) -> float:
+		if beast.point.distance_squared_to(home) > 12.0 * 12.0:
+			return 0.0
+		if beast.rank > 0 and beast.qi < beast.max_qi():
+			return CULTIVATE
+		# Wildlife time starts at the world's 08:00 spawn.
+		var hour := fposmod(seconds * 24.0 / 600.0 + 8.0, 24.0)
+		return SLEEP if hour >= 22.0 or hour < 5.0 else 0.0
+
 	func run(walkable := Callable()) -> void:
 		var random := RandomNumberGenerator.new()
 		var radius := pack.territory()
@@ -514,10 +645,22 @@ class Patrol:
 		for i in count:
 			# Same choices regardless of scheduling and outer time-step grouping.
 			random.seed = world_seed ^ (pack.id * 1000000007) ^ (first + stride * i)
+			var seconds := (first + stride * i) * STEP
 			for beast in pack.beasts:
 				if beast.rank > 0:
 					var capacity := beast.max_qi()
 					beast.qi = minf(capacity, beast.qi + capacity * 0.06 * duration)
+				# Only unobserved, peaceful dens can rest. Keep movement and
+				# qi accrual on the patrol clock between choices.
+				if seconds >= beast.patrol_at:
+					var pause := rest_time(beast, pack.point, seconds)
+					beast.resting = pause > 0.0
+					beast.patrol_at = seconds + (pause if beast.resting else ROAM)
+					if not beast.resting:
+						beast.destination = Vector2.INF
+				if beast.resting or beast.point.distance_squared_to(beast.destination) < 0.5625:
+					beast.previous = beast.point
+					continue
 				if not beast.destination.is_finite() or beast.point.distance_squared_to(beast.destination) < 0.5625 \
 						or beast.destination.distance_squared_to(pack.point) > radius * radius:
 					beast.destination = pack.point + Vector2.from_angle(random.randf_range(0, TAU)) * random.randf_range(2.0, radius)
@@ -722,7 +865,11 @@ func strike_target(type: String, id: int, damage: float, day: int, attacker: Var
 		if den.leader_id == beast.id:
 			_choose_fox_leader(den)
 		beast_defeated.emit(beast)
+		if beast.target!=null and attacker!=null:
+			rescue.emit(beast.target,attacker,beast.point)
+		beast_slain.emit(beast.id,attacker)
 	elif attacker != null and beast.target == null:
+		beast.pursuit_goal = Vector2.INF
 		beast.target = attacker
 	return true
 
@@ -762,6 +909,11 @@ func markers(bounds: Rect2) -> Array[Dictionary]:
 				"raiding": den.raid_city >= 0})
 	return result
 
+static func rank_for_age(starting_rank: int, age: int) -> int:
+	# 1.3 levels per cycle. Round only the total, never each cycle.
+	@warning_ignore("integer_division")
+	return mini(30, starting_rank + (age * 13) / (CYCLE_DAYS * 10))
+
 func _advance_days() -> void:
 	for den: Den in _dens.values():
 		if den.hp <= 0.0 and den.replace_on >= 0 and den.replace_on <= _day:
@@ -781,8 +933,7 @@ func _advance_days() -> void:
 		elif den.replace_on < 0 and den.beasts.is_empty():
 			_dens.erase(den.id)
 		for beast in den.beasts:
-			@warning_ignore("integer_division")
-			var rank := mini(30, beast.starting_rank + (_day - beast.born) / CYCLE_DAYS)
+			var rank := rank_for_age(beast.starting_rank, _day - beast.born)
 			var old_capacity := beast.max_qi()
 			beast.hp += 7.0 * (rank - beast.rank)
 			beast.rank = rank
@@ -895,6 +1046,11 @@ func _walkable(point: Vector2) -> bool:
 
 func _advance_beast(beast: Beast, den: Den) -> void:
 	beast.previous = beast.point
+	if beast.patrol_at > 0.0:
+		beast.resting = false
+		beast.patrol_at = 0.0
+		beast.wander_at = 0.0
+		beast.search_at = _clock
 	var moving_to_city := den.raid_city >= 0
 	if beast.rank > 0 and not moving_to_city and beast.target == null and _clock - beast.hurt_at >= 4.0:
 		beast.qi = minf(beast.max_qi(), beast.qi + beast.max_qi() * 0.06 * STEP)
@@ -907,30 +1063,45 @@ func _advance_beast(beast: Beast, den: Den) -> void:
 		range_to_find = 15.0
 	var inside_territory := beast.point.distance_squared_to(den.point) <= territory * territory
 	if beast.target == null and (not territorial or inside_territory) and _find_target.is_valid() and _clock >= beast.search_at:
+		beast.pursuit_goal = Vector2.INF
 		beast.target = _find_target.call(beast.point, range_to_find, beast.berserk)
-		beast.search_at = _clock + _random.randf_range(0.7, 1.7)
+		beast.search_at = _clock + (PURSUE if beast.berserk else (RAID if moving_to_city else HUNT))
 	if beast.target != null and _target_position.is_valid():
 		var target: Vector2 = _target_position.call(beast.target)
 		var within_range := beast.berserk or beast.point.distance_squared_to(target) <= 23.0 * 23.0
 		var inside_leash := not territorial or target.distance_squared_to(den.point) <= territory * territory
 		if target.is_finite() and within_range and inside_leash:
 			if beast.point.distance_squared_to(target) <= 1.75 * 1.75:
+				beast.pursuit_goal = Vector2.INF
 				if _hit_target.is_valid() and attack_ready(beast, target):
 					_hit_target.call(beast.target, beast.attack(), beast.point)
 			else:
 				cancel_attack_windup(beast)
-				_move(beast, target)
+				# Check actual reach and target validity every combat tick.
+				# Refresh the pursuit order twice per second or on obstruction.
+				if _clock >= beast.search_at or not beast.pursuit_goal.is_finite() \
+						or beast.point == beast.blocked_from or beast.point == beast.pursuit_goal:
+					beast.pursuit_goal = target
+					beast.search_at = _clock + PURSUE
+				_move(beast, beast.pursuit_goal)
 			return
 		beast.target = null
+		beast.pursuit_goal = Vector2.INF
+		beast.search_at = _clock
 		cancel_attack_windup(beast)
 	if moving_to_city:
 		_advance_raid(beast, den)
 		return
 	if not beast.destination.is_finite() or beast.point.distance_squared_to(beast.destination) < 0.75 * 0.75:
+		if _clock < beast.wander_at and beast.destination.is_finite() and not beast.berserk:
+			return
+		beast.wander_at = _clock + ROAM
 		beast.destination = _roam_point(den.point, den.territory() * (2.5 if beast.berserk else 1.0))
 	_move(beast, beast.destination)
 
 func _move(beast: Beast, destination: Vector2) -> void:
+	if beast.point == beast.blocked_from and destination == beast.blocked_goal and _clock < beast.retry_at:
+		return
 	var candidate := beast.point.move_toward(destination, beast.speed() * STEP)
 	if _walkable(candidate):
 		beast.face_toward(candidate)
@@ -943,6 +1114,9 @@ func _move(beast: Beast, destination: Vector2) -> void:
 			beast.face_toward(candidate)
 			beast.point = candidate
 			return
+	beast.blocked_from = beast.point
+	beast.blocked_goal = destination
+	beast.retry_at = _clock + (PURSUE if beast.target != null else RAID)
 	beast.destination = Vector2.INF
 
 func _start_raid(den: Den) -> void:
@@ -958,6 +1132,7 @@ func _start_raid(den: Den) -> void:
 		den.raid_ends = INF
 		for beast in den.beasts:
 			beast.waypoint = 0
+			beast.search_at = _clock
 			beast.target = null
 		return
 	den.next_raid = _day + CYCLE_DAYS

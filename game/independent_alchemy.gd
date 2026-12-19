@@ -11,7 +11,7 @@ const Town = preload("res://region17_town.gd")
 const TASKS := [&"brew_pick", &"brew_shop"]
 
 static func independent(p: Resident) -> bool:
-	if p.cultivation == null or p.paid_guard or p.cultivation.alchemy_level() == 0:
+	if p.cultivation == null or p.paid_guard or p.cultivation.alchemy_level() == 0 or p.pending_fruit():
 		return false
 	if Sect.belongs(p):
 		return p.office == &"disciple" and p.merits != null and p.merits.task < 0 and p.merits.band.is_empty()
@@ -21,9 +21,13 @@ static func ingredients(p: Resident) -> PackedInt32Array:
 	var bag := p.herbs.duplicate()
 	bag.append(p.beast_materials[Loot.Item.CORE])
 	bag.append_array(p.spirit_herbs)
+	bag.append_array(p.life.goods.slice(3))
 	return bag
 
 static func personal(p: Resident, id: int) -> bool:
+	if id >= Alchemy.LONGEVITY:
+		var i := id - Alchemy.LONGEVITY
+		return p.life.goods[i] == 0 and p.life.gain(i, p.cultivation) > 0 and p.life.needs_pill(p.cultivation)
 	if id >= Alchemy.MEDICINES:
 		var stage := id - Alchemy.MEDICINES
 		return p.cultivation.realm() == stage and p.cultivation.pills[stage] + p.breakthrough_pills[stage] == 0
@@ -67,7 +71,7 @@ static func choose(s, p: Resident, city: int) -> int:
 static func next_recipe(s, p: Resident, city: int) -> int:
 	var c := p.cultivation
 	var wallet: int = p.silver - maxi(20, Funds.reserve(p, s.market))
-	for id in [0, 4, 5, 2, 1, 3, 6, 7]:
+	for id in [0, 4, 5, 2, 1, 3, 6, 7, 8, 9, 10]:
 		if c.alchemy.knows(id) or c.alchemy.chance(id, c.alchemy_level()) == 0:
 			continue
 		if not personal(p, id) and s.market.pill_bid(city, id) == 0:
@@ -100,6 +104,9 @@ static func brew(s, p: Resident, city: int, id: int) -> bool:
 	p.beast_materials[Loot.Item.CORE] -= cost[4]
 	for k in p.spirit_herbs.size():
 		p.spirit_herbs[k] -= cost[k + 5]
+	for k in 2:
+		p.life.goods[3 + k] -= cost[7 + k]
+	p.hidden_fruit = mini(p.hidden_fruit,p.life.goods[4])
 	var success := c.alchemy.attempt(id, c.alchemy_level(), s.rng.randi_range(0, 99))
 	var paid := 0
 	if success:
@@ -109,6 +116,8 @@ static func brew(s, p: Resident, city: int, id: int) -> bool:
 			p.silver += paid
 			p.last_income_at = s.now
 			p.daily_needs |= Resident.SUPPLIES
+		elif id >= Alchemy.LONGEVITY:
+			p.life.goods[id - Alchemy.LONGEVITY] += 1
 		elif id < Alchemy.MEDICINES:
 			p.medicines[id] += 1
 		else:

@@ -4,7 +4,7 @@ const Resident = preload("res://town_resident.gd")
 const Market = preload("res://region_market.gd")
 const Funds = preload("res://resident_finances.gd")
 const TASKS := [&"forage_quote", &"forage_pick", &"forage_back"]
-const TRAVEL := [&"mountain_spring", &"mountain_door", &"mountain_home", &"hunt_trade",
+const TRAVEL := [&"mountain_spring", &"mountain_door", &"mountain_home", &"hunt_trade", &"hunt_home",
 	&"visit_white", &"visit_black", &"visit_home", &"goal_shop", &"goal_return", &"arrival", &"sect_trial", &"herb_return"]
 const SIGHT := 7.0
 const REACH := 2.2
@@ -127,6 +127,8 @@ static func pick(s, p: Resident, plant: Dictionary) -> void:
 	p.herbs[plant.kind] += 1
 	p.last_forage_day = s.last_day
 	var reason := "сбор на продажу" if p.task == &"forage_pick" else "сбор по пути"
+	if p.task == &"campaign":
+		reason = "сбор по поручению секты"
 	if p.task == &"brew_pick":
 		reason = "сбор для варки"
 	s.event_recorded.emit("%s · %s · %s." % [p.person_name, reason, Market.HERB_NAMES[plant.kind]])

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Белозерье · Улицы Белограда</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6edd6;color:#35291d;font:16px 'Segoe UI',sans-serif}
+main{width:min(1160px,100%);margin:auto;padding:20px;text-align:center}
+article{padding:24px 12px;border:1px solid #a87d45;outline:3px double #b5915a;outline-offset:-6px;background:radial-gradient(ellipse at 50% 35%,#fff6df,#f0e2c3)}
+h1{font: bold 46px Georgia,serif;color:#762f24;margin:1px 0 0}
+p{font-size:13px;font-weight:650;letter-spacing:3px;margin:0;color:#685137}
+canvas{width:100%;display:block}
+nav{display:flex;flex-flow:row wrap;gap:8px;align-items:center;justify-content:center;margin-top:12px}
+button{color:#39473e;font:600 16px 'Segoe UI',sans-serif;border:1px solid #aa8759;border-radius:4px;padding:8px 18px;background:#fff9e8;cursor:pointer}
+button:hover{background:#e8d2ac}button[aria-pressed=true]{background:#25554f;color:#fff4d6;border-color:#25554f}
+button:focus-visible{outline:3px solid #b45a30;outline-offset:2px}
+#toggle{margin-left:10px;min-width:132px;color:#fff4d6;background:#843e2f;border-color:#843e2f}
+</style>
+<main><article><p>ОБЛАСТЬ № 7 &nbsp; ◆ &nbsp; БЕЛОГРАД</p><h1>Белозерье</h1>
+<canvas id="houses" width="2160" height="624" aria-label="Изба, кузница, кремль, терем и дом травницы"></canvas>
+<canvas id="street" width="2160" height="454" aria-label="Шесть жителей в движении"></canvas>
+<nav aria-label="Направление движения">
+<button data-dir="0" aria-pressed="true">К нам</button><button data-dir="1" aria-pressed="false">Вправо</button>
+<button data-dir="2" aria-pressed="false">От нас</button><button data-dir="3" aria-pressed="false">Влево</button>
+<button id="toggle">Остановить</button></nav>
+</article></main>
+<script>
+const rects={"buildings":[[41,53,456,431],[518,15,497,464],[1039,117,467,358],[36,615,464,368],[559,580,419,393],[1183,521,174,467]],"citadel":[[7,21,1523,958]],"walk-0":[[113,24,137,320],[474,23,137,325],[837,24,133,324],[1193,26,144,322],[141,383,83,318],[458,385,174,317],[838,385,114,317],[1187,387,179,317],[113,744,138,324],[474,744,136,324],[835,744,135,323],[1196,746,148,322]],"walk-1":[[163,13,130,326],[491,14,143,328],[815,15,153,327],[1143,15,143,327],[168,368,106,317],[468,367,189,315],[810,367,165,317],[1132,367,188,313],[158,725,133,327],[480,724,149,328],[810,725,158,327],[1149,727,141,325]],"walk-2":[[113,7,151,333],[476,7,144,338],[842,7,139,336],[1197,13,148,332],[112,369,106,330],[453,370,173,329],[834,371,107,328],[1179,375,180,324],[111,732,135,331],[472,735,132,331],[833,736,130,330],[1194,738,136,328]],"walk-3":[[104,7,159,340],[464,7,155,341],[831,7,150,341],[1193,7,153,342],[125,366,106,336],[452,366,184,336],[838,367,116,336],[1176,368,186,335],[102,725,160,345],[465,725,153,346],[829,725,148,346],[1191,725,166,346]],"walk-4":[[119,28,125,309],[475,28,135,310],[836,28,139,309],[1202,28,136,310],[132,391,100,296],[453,391,188,294],[831,391,153,296],[1185,391,181,291],[119,751,125,302],[473,751,142,302],[829,751,148,302],[1198,751,137,302]],"walk-5":[[106,27,157,314],[461,24,154,321],[827,26,150,319],[1189,29,159,316],[119,378,114,323],[451,378,175,323],[829,383,125,318],[1173,383,188,318],[105,746,155,318],[460,743,158,322],[826,745,152,318],[1186,745,167,323]]}
+const sprites={}, choices=document.querySelectorAll('[data-dir]'), button=document.querySelector('#toggle')
+const houses=document.querySelector('#houses').getContext('2d'), street=document.querySelector('#street').getContext('2d')
+for(const c of [houses,street]){
+ c.scale(2,2)
+ c.imageSmoothingQuality='high'
+ c.textAlign='center'
+ c.font='bold 19px Georgia'
+ c.fillStyle='#563a25'
+}
+function sprite(ctx,key,index,x,y,w,h,mirror=false){
+ const [sx,sy,sw,sh]=rects[key][index], scale=Math.min(w/sw,h/sh)
+ ctx.save()
+ ctx.translate(x,y)
+ if(mirror)ctx.scale(-1,1)
+ ctx.drawImage(sprites[key],sx,sy,sw,sh,-sw*scale/2,-sh*scale,sw*scale,sh*scale)
+ ctx.restore()
+}
+function place(){
+ ;[[0,99,167,'Изба'],[2,273,173,'Кузница'],[-1,540,350,'Кремль'],[1,807,176,'Терем'],[3,983,164,'Дом травницы']].forEach(([i,x,w,label])=>{
+  sprite(houses,i<0?'citadel':'buildings',Math.max(0,i),x,247,w,238)
+  houses.fillText(label,x,278)
+ })
+ houses.fillStyle='#bb9761'
+ houses.fillRect(22,302,1036,1)
+}
+let dir=0, step=-1, walking=!matchMedia('(prefers-reduced-motion: reduce)').matches, start=0
+function draw(t){
+ const phase=walking?Math.floor((t-start)/217.391)%4:4
+ if(phase===step)return
+ step=phase
+ street.clearRect(0,0,1080,227)
+ ;['Житель','Жительница','Дружинник','Князь','Травница','Купец'].forEach((label,i)=>{
+   const col=walking?[1,2,3,2][phase]:0
+   sprite(street,'walk-'+i,(dir===3?1:dir)*4+col,90+180*i,180,158,158,dir===3)
+   street.fillText(label,90+180*i,213)
+ })
+}
+function update(){
+ start=performance.now()
+ button.textContent=walking?'Остановить':'Идти'
+ step=-1
+ draw(start)
+}
+choices.forEach(b=>b.onclick=()=>{
+ dir=Number(b.dataset.dir)
+ choices.forEach(a=>a.setAttribute('aria-pressed',String(b===a)))
+ update()
+})
+button.onclick=()=>{walking=!walking;update()}
+Promise.all(Object.keys(rects).map(key=>new Promise((resolve,reject)=>{
+ const im=new Image()
+ sprites[key]=im
+ im.onload=resolve
+ im.onerror=reject
+ im.src='../game/art/belozerye/'+key+'.png'
+}))).then(()=>{
+ place()
+ update()
+ setInterval(()=>{if(walking)draw(performance.now())},32)
+}).catch(()=>document.querySelector('p').textContent='Для просмотра откройте файл из папки docs в проекте.')
+</script></html>

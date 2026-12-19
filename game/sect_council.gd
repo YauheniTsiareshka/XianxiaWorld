@@ -6,10 +6,10 @@ const Town = preload("res://region17_town.gd")
 const Sect = preload("res://three_branches.gd")
 
 static func home(side: int) -> Vector2:
-	return Town.CRIMSON_COURT if side == F.CRIMSON else Town.SECT_COURT
+	return Town.Roster.court(side)
 
 static func available(p: Resident, side: int) -> bool:
-	return p.alive and p.task in [&"sect", &"crimson"] and p.mountain_id < 0 and p.rival == null \
+	return p.alive and not p.pending_fruit() and p.task in [&"sect", &"crimson"] and p.mountain_id < 0 and p.rival == null \
 		and p.point.distance_to(home(side)) <= 32.0 and p.injury().severity == 0 \
 		and p.cultivation != null and not p.cultivation.breaking_through() \
 		and (p.merits == null or p.merits.band.is_empty())
@@ -57,13 +57,16 @@ static func meet(s, side: int, day: int, speaker: Resident) -> void:
 		appoint(s, head, head_job, head_title)
 	if head == null:
 		return
-	# One seat at a time. A disciple must have formed a core before joining the council.
+	# The sole emergency seat requires Foundation and proven service.
 	if elders < 5:
 		for p in voters:
-			if p.office != elder_job and p.cultivation.rank >= 21:
+			var veteran: bool= elders==0 and p.cultivation.rank>=11 and ((p.merits!=null and p.merits.earned>=30) or s.campaigns.service.get(p.person_name,0)>=3)
+			if p.office != elder_job and (p.cultivation.rank >= 21 or veteran):
 				if p == scout:
 					scout = null
 				appoint(s, p, elder_job, elder_title)
+				if s.border_response!=null:
+					s.border_response.counts.promotions+=1
 				break
 	if red and scout == null:
 		for p in voters:

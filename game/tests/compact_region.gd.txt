@@ -1,0 +1,17 @@
+extends "res://tests/check_hundred_days.gd"
+
+const Roster = Sim.Town.Roster
+
+func run() -> void:
+	sim.load_map(JSON.parse_string(JSON.stringify(Generator.generate(41723))))
+	check(Roster.CITY_COUNT == 2 and Roster.SECT_COUNT == 1, "Compact roster")
+	check(sim.town.roads.size() == 1 and sim.society.factions.wars.is_empty(),"No phantom roads or wars")
+	check(sim.society.economy.books.size() == 1 and sim.society.market.funds.size() == 2,"Only active accounts")
+	check(not sim.admission.apply(Sim.Cultivation.CRIMSON),"No admission to missing school")
+	check(sim.restore_state(sim.save_state()),"Initial reload")
+	for tick in 1200:
+		sim.advance(STEP)
+	check(sim.restore_state(sim.save_state()),"Reload after ten days")
+	if not failed:
+		print("PASS: compact region, cities=", Roster.CITY_COUNT," sects=",Roster.SECT_COUNT," day=",sim.society.last_day)
+	quit(1 if failed else 0)

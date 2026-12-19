@@ -5,7 +5,8 @@ const Cultivation = preload("res://cultivation_state.gd")
 const HeroAbilities = preload("res://hero_abilities.gd")
 const MeditationAura = preload("res://meditation_aura.gd")
 const TownResident = preload("res://town_resident.gd")
-const TINTS := [Color("89e0ad"), Color("94d9ff"), Color("69dedc"), Color("ff7734"), Color("96bff8"), Color("87de54"), Color("7ce3ba"), Color("ffc582"), Color("b497ff"), Color("ff3159")]
+const LakeFX=preload("res://lake_effects.gd")
+const TINTS := [Color("89e0ad"), Color("94d9ff"), Color("69dedc"), Color("ff7734"), Color("96bff8"), Color("87de54"), Color("7ce3ba"), Color("ffc582"), Color("b497ff"), Color("ff3159"), Color("ffac60"), Color("7ea9ff"), Color("47e8ff"), Color("dd58fb"), Color("d4ac63"), Color("ffac51"), Color("ccf6ff"), Color("e6bd67"), Color("91e768"), Color("74baff"), Color("49efc0")]
 const WAVE_TINT := Color("71eacb")
 const ORB_TINT := Color("62cddd")
 const ICE_FLIGHT_TIME := 0.40
@@ -63,6 +64,7 @@ func _draw() -> void:
 	if simulation.hero.breaking_through():
 		draw_breakthrough_charge(hero, simulation.hero)
 	for resident in visible_residents:
+		draw_orbit(resident,resident.cultivation,resident.point-origin)
 		if simulation.society.sect.active_lessons.has(resident):
 			draw_lesson(resident, simulation.society.sect.active_lessons[resident])
 		if simulation.resident_fights.has(resident):
@@ -70,6 +72,79 @@ func _draw() -> void:
 		if resident.cultivation != null and resident.cultivation.breaking_through():
 			draw_breakthrough_charge(resident.point - origin, resident.cultivation)
 	draw_region_combat()
+	draw_orbit(null,simulation.hero,hero)
+	for flight in simulation.flights:
+		var spread := 0.0 if flight.slot == 0 else (0.36 if flight.slot == 1 else -0.36)
+		draw_artifact(flight.point-origin+HeroAbilities.PROJECTILE_OFFSET+flight.heading.orthogonal()*spread,flight.heading,flight.item,true)
+
+func draw_orbit(owner: TownResident,c: Cultivation,feet: Vector2) -> void:
+	if c == null or c.gear.active_count == 0 or c.hp <= 0.0:
+		return
+	var slot := 0
+	for id in Cultivation.Equipment.ACTIVE:
+		for n in c.gear.worn[id]:
+			var away := false
+			for flight in simulation.flights:
+				if flight.actor == owner and flight.item == id and flight.copy == n:
+					away = true
+					break
+			var angle := simulation.elapsed * 1.65 + TAU * slot / c.gear.active_count
+			slot += 1
+			if not away:
+				var pos := feet + Vector2(cos(angle)*0.86,-1.28+sin(angle)*0.32)
+				draw_artifact(pos,Vector2.UP.rotated(cos(angle)*0.38),id,false)
+
+func draw_artifact(p: Vector2,axis: Vector2,id: int,flying: bool) -> void:
+	# Triangulate the small blade and wings near zero even after travelling kilometres.
+	draw_set_transform(p)
+	draw_local_artifact(axis, id, flying)
+	draw_set_transform(Vector2.ZERO)
+
+func draw_local_artifact(axis: Vector2, id: int, flying: bool) -> void:
+	var p := Vector2.ZERO
+	if id == Cultivation.Equipment.MIRROR:
+		var r := 0.48 if flying else 0.36
+		if flying:
+			draw_line(p-axis*1.6,p,Color("75ecff88"),0.27,true)
+		draw_circle(p,r,Color("296688"))
+		draw_arc(p,r,0,TAU,24,Color("fcdfa0"),0.05,true)
+		for i in 6:
+			var ray := axis.rotated(i*TAU/6.0)
+			draw_line(p,p+ray*r*0.86,Color("bbfaff"),0.05,true)
+		draw_circle(p,r*0.3,Color.WHITE)
+		return
+	if id == Cultivation.Equipment.CRANE:
+		draw_crane(p,axis if flying else Vector2.RIGHT,flying)
+		return
+	var tint: Color = [Color("64efe1"),Color("ffe49c"),Color("87baff"),Color("c598ff"),Color("ff8568")][id]
+	var d := axis * (1.0 if flying else 0.72)
+	var side := d.orthogonal()
+	var tip := p+d*0.83
+	var base := p-d*0.32
+	if flying:
+		draw_line(p-d*1.94,p,Color(tint,0.24),0.17,true)
+		draw_line(p-d*1.37,p,Color(tint,0.73),0.05,true)
+	draw_line(base,tip,Color(tint,0.28),0.31,true)
+	draw_line(base-d*0.29,base,Color("3a2932"),0.1,true)
+	draw_colored_polygon(PackedVector2Array([base-side*0.09,tip,base+side*0.09]),tint)
+	draw_line(base,tip,Color.WHITE,0.041,true)
+	draw_line(base-side*0.21,base+side*0.21,Color("ffce66"),0.077,true)
+	draw_circle(base-d*0.29,0.064,tint)
+
+func draw_crane(p: Vector2,axis: Vector2,flying: bool) -> void:
+	var d := axis * (1.0 if flying else 0.76)
+	var side := d.orthogonal()
+	var span := 0.51 + 0.18 * sin(simulation.elapsed * (17.0 if flying else 6.0))
+	if flying:
+		draw_line(p-d*1.6,p,Color("65eace77"),0.18,true)
+	for sign_value in [-1,1]:
+		var wing: Vector2 = side * span * sign_value
+		draw_colored_polygon(PackedVector2Array([p-d*0.42,p+d*0.16,p+wing-d*0.17,p+wing*0.5-d*0.32]),Color("fff9e0"))
+		draw_line(p+wing-d*0.17,p+wing*0.5-d*0.32,Color("244b58"),0.075,true)
+	draw_colored_polygon(PackedVector2Array([p-d*0.63,p+side*0.14,p+d*0.55,p-side*0.14]),Color("9eeddb"))
+	draw_line(p+d*0.12,p+d*0.51,Color.WHITE,0.11,true)
+	draw_line(p+d*0.51,p+d*0.72,Color("e9b55e"),0.05,true)
+	draw_circle(p+d*0.51,0.09,Color("e34439"),true,-1.0,true)
 
 func draw_lesson(mentor: TownResident, pupil: TownResident) -> void:
 	var branch := mentor.cultivation.active_manual
@@ -230,6 +305,9 @@ static func spell_impact_duration(ability: int) -> float:
 	return HeroAbilities.WAVE_BURST_DURATION
 
 func draw_spell_impact(point: Vector2, ability: int, fade: float) -> void:
+	if ability>=0 and Cultivation.ability_manual(ability) in Cultivation.LAKE_BOOKS:
+		LakeFX.impact(self,point,ability,fade)
+		return
 	match ability:
 		-1:
 			draw_circle(point, lerpf(0.20, 0.53, 1.0 - fade), Color(ORB_TINT, fade * 0.85), false, 0.065, true)
@@ -243,6 +321,21 @@ func draw_spell_impact(point: Vector2, ability: int, fade: float) -> void:
 		_:
 			if ability >= 0 and Cultivation.ability_kind(ability) == Cultivation.AbilityType.AREA:
 				var radius: float = Cultivation.ability_definition(ability).range
+				var school := Cultivation.ability_manual(ability)
+				if school in Cultivation.NORTHERN:
+					var hue: Color = TINTS[school]
+					draw_circle(point,radius,Color(hue,fade*0.16))
+					draw_arc(point,radius,0,TAU,96,Color(hue,fade),0.18,true)
+					for i in 48:
+						var arm := Vector2.from_angle(i*TAU/6.0)
+						var t := float(1+i/6)/8.0
+						if school==Cultivation.ECLIPSE:
+							arm = arm.rotated(3.2*t+fade*2.7)
+							t *= 0.25+fade*0.75
+						var tip := point+arm*radius*t
+						draw_line(tip,tip+arm.orthogonal()*fade,Color(hue,fade*0.7),0.14,true)
+						draw_mote(tip,arm,school,0.87,fade)
+					return
 				draw_circle(point, radius, Color("8460ef", fade * 0.16))
 				draw_arc(point, radius, 0, TAU, 80, Color("ddd2ff", fade), 0.12, true)
 				for i in 36:
@@ -267,6 +360,14 @@ func draw_mote(p: Vector2, axis: Vector2, manual: int, size: float, opacity: flo
 				p + along, p + along * 0.64 + across, p - along * 0.66 + across])
 			draw_colored_polygon(plate, Color(tint.darkened(0.35), opacity))
 			draw_polyline(plate, Color("deefff", opacity), 0.045, true)
+		Cultivation.FROST:
+			draw_circle(p,size*0.8,Color(tint,opacity*0.2))
+			draw_colored_polygon(PackedVector2Array([p+along,p+across*0.64,p-along,p-across*0.64]),Color(tint,opacity))
+			draw_line(p-along,p+along,Color("eaffff",opacity),0.065,true)
+		Cultivation.ECLIPSE:
+			draw_circle(p,size*0.53,Color("280f48",opacity))
+			draw_arc(p,size*0.62,axis.angle()-2.1,axis.angle()+2.1,16,Color(tint,opacity),0.11,true)
+			draw_arc(p,size*0.46,axis.angle()-1.6,axis.angle()+1.6,12,Color("ffe0bc",opacity),0.04,true)
 		Cultivation.STAR, Cultivation.CRIMSON:
 			draw_circle(p, size * 0.72, Color(tint, opacity * 0.38))
 			draw_line(p - along, p + along, Color(tint, opacity), 0.085, true)
@@ -291,6 +392,8 @@ func draw_branch_burst(p: Vector2, id: int, fade: float) -> void:
 			draw_line(p, p + axis * radius * 0.73, Color("ff9fb2", fade), 0.14, true)
 
 func draw_defence(feet: Vector2, combat: HeroAbilities) -> void:
+	if combat.lake.active():
+		LakeFX.fields(self,feet,combat.lake)
 	if combat.guard_remaining > 0.0 and combat.guard_ability >= 0:
 		draw_guard(feet, combat.guard_ability, combat.guard_remaining)
 	if combat.counter_remaining > 0.0:
@@ -304,6 +407,9 @@ func draw_defence(feet: Vector2, combat: HeroAbilities) -> void:
 			draw_ice_shard(tip, axis.orthogonal(), 0.46, 0.095, minf(1.0, combat.counter_remaining * 4.0))
 
 func draw_guard(feet: Vector2, ability: int, remaining: float) -> void:
+	if Cultivation.ability_manual(ability) in Cultivation.LAKE_BOOKS:
+		LakeFX.guard(self,feet-Vector2(0,0.83),ability,remaining)
+		return
 	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
 	var center := feet - Vector2(0.0, 0.83)
 	if ability == Cultivation.ICE_GUARD:
@@ -320,7 +426,7 @@ func draw_guard(feet: Vector2, ability: int, remaining: float) -> void:
 	draw_circle(center, 0.97, Color(tint, 0.14), true, -1.0, true)
 	draw_arc(center, 0.97, 0.0, TAU, 28, Color(tint, 0.82), 0.065, true)
 	var manual := Cultivation.ability_manual(ability)
-	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON, Cultivation.FROST, Cultivation.ECLIPSE] or manual in Cultivation.BRANCHES:
 		for i in 12:
 			var axis := Vector2.from_angle(TAU * i / 12 + remaining * (0.25 if manual == Cultivation.STEEL else 1.4))
 			draw_mote(center + axis * 0.99, Vector2.UP if manual == Cultivation.FIRE else axis.orthogonal(), manual, 0.31, minf(1, remaining * 4))
@@ -333,10 +439,12 @@ func draw_cast(feet: Vector2, target: Vector2, ability: int, preparation: float,
 		draw_ice_volley(feet + HeroAbilities.PROJECTILE_OFFSET, target, 1.0 - remaining / flight)
 	var progress := clampf(1.0 - remaining / preparation, 0.0, 1.0)
 	var manual := Cultivation.ability_manual(ability)
-	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+	if manual in Cultivation.LAKE_BOOKS:
+		LakeFX.cast(self,feet,target,ability,progress)
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON, Cultivation.FROST, Cultivation.ECLIPSE] or manual in Cultivation.BRANCHES:
 		if Cultivation.ability_kind(ability) == Cultivation.AbilityType.AREA:
 			var radius: float = Cultivation.ability_definition(ability).range
-			draw_arc(feet, radius, -PI / 2, TAU * progress - PI / 2, 80, Color("baa1ff", 0.8), 0.09, true)
+			draw_arc(feet, radius, -PI / 2, TAU * progress - PI / 2, 80, Color(TINTS[manual], 0.8), 0.09, true)
 			for i in 12:
 				var axis := Vector2.from_angle(i * TAU / 12.0 + progress)
 				draw_mote(feet + axis * radius, axis, manual, 0.4, progress)
@@ -389,10 +497,13 @@ func draw_aim(feet: Vector2) -> void:
 			draw_line(end, end - aim_direction.rotated(side * 0.54) * 0.55, tint, 0.08, true)
 
 func draw_teleport(departure: Vector2, arrival: Vector2, ability: int, fade: float) -> void:
+	if Cultivation.ability_manual(ability) in Cultivation.LAKE_BOOKS:
+		LakeFX.travel(self,departure,arrival,ability,fade)
+		return
 	var tint: Color = TINTS[Cultivation.ability_manual(ability)]
 	draw_line(departure, arrival, Color(tint, fade * fade * 0.48), 0.055, true)
 	var manual := Cultivation.ability_manual(ability)
-	if manual in [Cultivation.STAR, Cultivation.CRIMSON] or manual in Cultivation.BRANCHES:
+	if manual in [Cultivation.STAR, Cultivation.CRIMSON, Cultivation.FROST, Cultivation.ECLIPSE] or manual in Cultivation.BRANCHES:
 		draw_branch_burst(departure, ability, fade)
 		draw_branch_burst(arrival, ability, fade)
 		var axis := departure.direction_to(arrival)

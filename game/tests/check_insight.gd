@@ -54,6 +54,14 @@ func check_supply() -> void:
 
 func check_brewing() -> void:
 	var market := Market.new()
+	check(not market.can_brew(0,0) and not market.batch(0,0,null),"No automatic brewing without an artisan")
+	for city in 3:
+		var artisan := Cultivation.new(10)
+		artisan.manual_levels[Cultivation.ALCHEMY] = 10
+		artisan.alchemy.skill = 100
+		for id in 7:
+			artisan.alchemy.learn(id)
+		market.register_artisan(city,artisan)
 	# Exact White Crane inventory when deliveries stopped on map 41723.
 	market.funds[0] = 2140
 	market.stock[0][FIRST] = 1

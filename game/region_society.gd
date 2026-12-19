@@ -1,5 +1,9 @@
 extends RefCounted
 
+const Transport = preload("res://road_transport.gd")
+var transport := Transport.new()
+const Roster = preload("res://crane_settlements.gd")
+
 signal event_recorded(message: String)
 signal pill_brewed(person: Resident, id: int, success: bool, paid: int)
 const Independent = preload("res://independent_alchemy.gd")
@@ -10,16 +14,45 @@ var campaigns := Campaigns.new()
 const Watch = preload("res://settlement_watch.gd")
 signal order_notice(message: String)
 signal freight_delivered(city: int, count: int)
+signal caravan_departed(driver: Resident, origin: int, destination: int)
+signal caravan_arrived(driver: Resident, city: int)
 signal news_recorded(message: String, person: Resident, city: int)
 signal combat_visual(from: Vector2, to: Vector2, kind: StringName, amount: float)
 
 const Cultivation = preload("res://cultivation_state.gd")
 const Alchemy = preload("res://alchemy.gd")
 const FURNACE_RESERVE_DAYS := 7
-const FURNACE_TRIP := [&"furnace_exit", &"furnace_shop", &"furnace_home"]
+const LORD_SHOP_TRIPS := [&"furnace_exit", &"furnace_shop", &"furnace_home", &"life_exit", &"life_shop"]
+const Workshops = preload("res://region_workshops.gd")
 const ManualSites = preload("res://manual_sites.gd")
 var manual_sites := ManualSites.new()
+const Pharmacy = preload("res://sect_pharmacy.gd")
+var pharmacy := Pharmacy.new()
+const Families = preload("res://family_register.gd")
+var families := Families.new()
+var ties := preload("res://personal_ties.gd").new()
+const Abodes = preload("res://spirit_abodes.gd")
+var abodes := Abodes.new()
+const Expeditions = preload("res://spirit_expeditions.gd")
+var expeditions := Expeditions.new()
+const Economy = preload("res://sect_economy.gd")
+var economy := Economy.new()
+var hero_profile: Callable
+var hero_age: Callable
+const Post = preload("res://resource_post.gd")
+const Grove = preload("res://longevity_grove.gd")
+var grove := Grove.new()
+const Mines = preload("res://metal_mines.gd")
+var mines := Mines.new()
+const Smithies = preload("res://forge_shops.gd")
+var smithies := Smithies.new()
 const Freight = preload("res://herb_freight.gd")
+const Caravans = preload("res://freight_caravans.gd")
+const Specialties = preload("res://city_specialties.gd")
+var specialties := Specialties.new()
+const Guilds = preload("res://trade_guilds.gd")
+var guilds := Guilds.new()
+var next_trade_search := 0.0
 const Gathering = preload("res://herb_gathering.gd")
 const Village = preload("res://herbalist_village.gd")
 var village := Village.new()
@@ -52,9 +85,19 @@ var _deciding := false
 var _hunters: Array[Resident] = []
 var _workers: Array[Resident] = []
 var _seats: Array[Resident] = []
-const CAPACITIES := [50, 90, 60]
+# Physical occupants are stable between movement steps. Routes can change
+# during decisions, so reservation owners are rechecked individually.
+var _seat_bodies := {}
+var _seat_claims := {}
+var _allied_cells: Dictionary[Vector2i, StringName] = {}
+const QUIET_TRIPS := [&"visit_home", &"visit_white", &"visit_black", &"idle", &"sect", &"crimson",
+	&"gather", &"deliver", &"sell_herbs", &"herb_return", &"goal_shop", &"goal_return",
+	&"buy_remedy", &"buy_insight", &"brew_pick", &"brew_shop", &"broker_deliver", &"forage_quote"]
+static var CAPACITIES := PackedInt32Array(Roster.city_values("capacity"))
+var capacity:=CAPACITIES.duplicate()
 const CIVIC_FACTION := &"Город Белого Журавля"
-const ARRIVAL_INTERVAL := 3
+const Migration=preload("res://regional_migration.gd")
+const ARRIVAL_INTERVAL := Migration.INTERVAL
 const ARRIVAL_SILVER := 150
 const Contract = Resident.Contract
 var hero_oath := Contract.new()
@@ -70,33 +113,33 @@ const PROTECTED_RISK := 0.10
 const UNESCORTED_RISK := 0.20
 const SHOP_TRIPS := [&"goal_shop", &"guard_foundation_pill"]
 const SHOP_RETURNS := [&"goal_return", &"guard_return"]
-const TRADE_ERRANDS := [&"brew_pick", &"brew_shop", &"furnace_exit", &"furnace_shop", &"furnace_home",
+const TRADE_ERRANDS := [&"brew_pick", &"brew_shop", &"furnace_exit", &"furnace_shop", &"furnace_home", &"life_exit", &"life_shop",
 	&"sell_herbs", &"herb_return", &"trade_tip", &"buy_remedy", &"buy_insight", &"escort", &"escort_return",
 	&"visit_white", &"visit_black", &"visit_home", &"goal_shop", &"goal_return", &"guard_foundation_pill", &"guard_return"]
 const CITY_ACCOUNTS := ["shop_tax_total", "shop_tax_remainder", "merchant_duty_total", "guard_payroll_total"]
 const GUARD_LIMIT := 12
 const MIN_CITY_WATCH := 4
 const SHIFT_TASKS: Array[StringName] = [&"tavern_work", &"trade_work"]
-const ALCHEMISTS := [Town.ALCHEMIST, Town.BLACK_ALCHEMIST, Town.JADE_ALCHEMIST]
-const SHIFT_BUILDINGS := [[Town.TAVERN, Town.TRADE], [Town.BLACK_TAVERN, Town.BLACK_TRADE], [Town.JADE_TAVERN, Town.JADE_TRADE]]
+static var ALCHEMISTS := Town.ALCHEMISTS
+static var SHIFT_BUILDINGS := range(Roster.CITY_COUNT).map(func(i): return [Town.TAVERNS[i], Town.TRADERS[i]])
 const SHIFT_OFFICES: Array[StringName] = [&"tavern", &"trader"]
 const SHIFT_WAGES := [8, 10]
 const SHIFT_SLOTS := [6, 8]
 const SHIFT_COOLDOWN := DAY * 0.75
 const CRAFT_WAGE := 14
 const CRAFT_COMMISSION := 4
-const CRAFT_ACTIVITIES := ["Плетёт корзины на вывоз", "Шьёт дорожные сумки на вывоз", "Шлифует нефрит на вывоз"]
+static var CRAFT_ACTIVITIES := Roster.city_values("work")
 const LIVING_RESERVE := 50
 const SERVICE_PRICE := 3
 const STARTING_BUSINESS_CASH := [240, 360]
-const BLACK_PLAZA_APPROACH := Rect2(24650, 84618, 53, 19)
+const BLACK_PLAZA_APPROACH := Rect2(Town.BLACK_PORTAL + Vector2(-22,19), Vector2(53,19))
 const SHOP_COUNTER_REACH := 2.8
 const SHOP_COUNTER_OFFSET := Vector2(0, 3.8)
 const MANUAL_SHOP_WALK := "Идёт за мануалом к алхимику"
 const GATE_TRAFFIC_RADIUS := 10.0
 const GATE_CLEARANCE := Vector2(0.70, 0.96)
 const BODY_CLEARANCE := Vector2(0.56, 0.68)
-const BODY_CELL_SIZE := 2.0
+const BODY_CELL_SIZE := 8.0
 # Most beasts look 12 or 15 metres ahead. Keep their queries separate from
 # the fine-grained collision grid used for walking.
 const WILDLIFE_CELL_SIZE := 16.0
@@ -133,14 +176,14 @@ enum GuardDuty { WATCH, PRACTICE, REST }
 const CORPSE_DAYS := 10
 const LOOT_REACH := 3.2
 const LOOT_COMBAT_DELAY := 0.75
-const LOOT_STACKS := ["scrolls", "pills", "medicines", "herbs", "beast_materials", "spirit_herbs"]
+const LOOT_STACKS := ["wares","ore", "artifacts", "scrolls", "pills", "medicines", "herbs", "beast_materials", "spirit_herbs", "longevity"]
 const JOB_TIMEOUT := 8.0 * DAY
 const UNEMPLOYMENT_LIMIT := 3.0 * DAY
 const MIGRATION_INTERVAL := 9
 const RECOVERY_TIME := 9.0 * DAY
 const BAND_LIMIT := 12
 const RAID_GOALS := ["tribute", "treasury", "shop"]
-const LORD_HOUSES := [Town.LORD_HOUSE, Town.BLACK_LORD_HOUSE, Town.JADE_LORD_HOUSE]
+static var LORD_HOUSES := Town.LORD_HOUSES
 const HUNTER_LIMIT := 4
 const HUNT_RADIUS := 320.0
 const HUNT_REACH := 7.0
@@ -149,28 +192,41 @@ const HUNT_DAMAGE := 0.55
 const HUNT_TIMEOUT := 7.0 * DAY
 const NAMES := ["Ань", "Бай", "Вэй", "Гу", "Дин", "Ли", "Лу", "Му", "Сун", "Хэ", "Цзи", "Янь"]
 const GIVEN := ["Жэнь", "И", "Лань", "Мин", "Нин", "Пин", "Сяо", "Хуа", "Цин", "Юй"]
-const TEMPERS := ["Разговорчивый и любопытный.", "Осторожный, присматривается к людям.", "Прямолинейный и упорный.", "Терпеливый, любит тишину.", Finances.CALCULATING]
+const TEMPERS := Resident.Training.TEMPERS
 const AMBITIONS := ["Ищет честный заработок.", "Хочет научиться собирать ци.", "Надеется найти ночлег.", "Верит, что в городе найдётся работа.", "Присматривается к товарам."]
 const BAND_ADJECTIVES := ["Серые", "Ночные", "Дикие", "Северные", "Чёрные", "Бесшумные"]
 const BAND_NOUNS := ["Когти", "Клинки", "Вороны", "Тени", "Лисы", "Волки"]
 const TWIG_COLORS := [Color("e27b80"), Color("a9e3ce"), Color("77b38b"), Color("db9fe9")]
 
+const RegionContext=preload("res://region_context.gd")
+var geography:RegionContext
+
+func region_at(point:Vector2) -> int:
+	return geography.region_at(point) if geography!=null else town.REGION
+
 var town: Town
 var market: Market
 var wildlife: RefCounted
 var all_people: Array[Resident] = []
+# Roster indices can close up when a missing profession is restored.
+var next_town_uid:=0
 var living: Array[Resident] = []
 var plants: Array[Dictionary] = []
 var remains: Array[Dictionary] = []
+var bodies:=preload("res://yin_bodies.gd").new()
 var bands: Array[Dictionary] = []
-var treasuries := PackedInt32Array([1600, 2600, 2100])
-var black_business_cash := PackedInt32Array(STARTING_BUSINESS_CASH)
-var jade_business_cash := PackedInt32Array(STARTING_BUSINESS_CASH)
-var white_business_cash := PackedInt32Array(STARTING_BUSINESS_CASH)
-var shop_tax_total := PackedInt32Array([0, 0, 0])
-var shop_tax_remainder := PackedInt32Array([0, 0, 0])
-var merchant_duty_total := PackedInt32Array([0, 0, 0])
-var guard_payroll_total := PackedInt32Array([0, 0, 0])
+var treasuries := PackedInt32Array(Roster.city_values("treasury"))
+var businesses := Roster.CITIES.map(func(_c): return PackedInt32Array(STARTING_BUSINESS_CASH))
+var white_business_cash: PackedInt32Array:
+	get: return businesses[0]
+	set(value): businesses[0] = value
+var black_business_cash: PackedInt32Array:
+	get: return businesses[1]
+	set(value): businesses[1] = value
+var shop_tax_total := Roster.ints(Roster.CITY_COUNT)
+var shop_tax_remainder := Roster.ints(Roster.CITY_COUNT)
+var merchant_duty_total := Roster.ints(Roster.CITY_COUNT)
+var guard_payroll_total := Roster.ints(Roster.CITY_COUNT)
 var rng := RandomNumberGenerator.new()
 var navigation: Array[AStarGrid2D] = []
 var interiors: Array[BuildingInterior] = []
@@ -179,7 +235,7 @@ var gate_cells: Dictionary[Vector2i, Array] = {}
 var body_cells: Dictionary[Vector2i, Array] = {}
 var _wildlife_cells: Dictionary[Vector2i, Array] = {}
 var hero_body := Vector2.INF
-var raid_alarm_gates := PackedInt32Array([-1, -1, -1])
+var raid_alarm_gates := Roster.ints(Roster.CITY_COUNT,-1)
 var walkable_land: Callable
 var hero_hit: Callable
 var hero_status: Callable
@@ -189,6 +245,8 @@ var npc_escape: Callable
 var sect := Sect.new()
 var portals := preload("res://portal_service.gd").new()
 var now := 0.0
+const BorderResponse = preload("res://border_response.gd")
+var border_response: BorderResponse
 var last_day := 0
 var last_craft_day := -1
 var mountain_days := Mountains.new_harvest()
@@ -197,7 +255,7 @@ var next_ferry := ARRIVAL_INTERVAL
 var arrival_number := 0
 # Last visible traces on each freight line. A second attack cannot erase the first road's evidence.
 var attack_sites := {}
-var last_visit_days := PackedInt32Array([-1, -1, -1])
+var last_visit_days := Roster.ints(Roster.CITY_COUNT,-1)
 var news := WorldNews.new()
 var petitions := Petitions.new()
 var orders := Orders.new()
@@ -228,11 +286,16 @@ func save_state() -> Dictionary:
 	for client in escorts:
 		contracts.append(Vector2i(indices[client], indices[escorts[client]]))
 	var state := {
+		"transport": transport.save_state(indices),
 		"people": people, "living": living_ids, "bands": saved_bands, "plants": plants.duplicate(true),
-		"remains": remains.duplicate(true), "treasuries": treasuries.duplicate(),
-		"rng_seed": rng.seed, "rng_state": rng.state, "now": now, "last_day": last_day,
+		"bodies":bodies.ground.duplicate(true), "remains": remains.duplicate(true), "treasuries": treasuries.duplicate(),
+		"guilds":guilds.save_state(), "trade_orders":specialties.save_orders(self),
+		"specialties":specialties.stock.duplicate(true), "next_trade_search":next_trade_search,
+		"mines":mines.save_state(),"smithies":smithies.save_state(),
+		"grove_seed": grove.layout_seed, "longevity_harvest": grove.ready.duplicate(), "rng_seed": rng.seed, "rng_state": rng.state, "now": now, "last_day": last_day,
 		"next_decisions": next_decisions, "next_ferry": next_ferry, "arrival_number": arrival_number,
 		"attack_sites": attack_sites.duplicate(true), "next_market_check": next_market_check,
+		"pending_decisions": schedule.snapshot(indices),
 		"petitions": petitions.save_state(),
 		"orders": orders.postings.duplicate(true),
 		"sect_influence": orders.influence.duplicate(),
@@ -240,16 +303,17 @@ func save_state() -> Dictionary:
 		"last_craft_day": last_craft_day,
 		"escort_pairs": contracts,
 		"band_trade": band_trade.save_state(indices),
-		"village": village.save_state(),
+		"village": village.save_state(), "families": families.save_state(), "ties": ties.save_state(), "economy": economy.books.duplicate(true),
+		"abodes": abodes.save_state(),
+		"expeditions": expeditions.save_state(),
 		"hero_oath": hero_oath.save_state(),
 		"factions": factions.save_state(),
-		"campaigns": campaigns.save_state(),
+		"campaigns": campaigns.save_state(), "pharmacy": pharmacy.save_state(),
 		"gate_lanes": true,
 		"white_gate_arrival_routes": true,
 		"black_crane_arrival_routes": true,
 		"settlement_watch": true,
-		"black_business_cash": black_business_cash.duplicate(),
-		"white_business_cash": white_business_cash.duplicate(), "jade_business_cash": jade_business_cash.duplicate(),
+		"businesses": businesses.duplicate(true),
 		"raid_alarm_gates": raid_alarm_gates.duplicate(),
 	}
 	for account in CITY_ACCOUNTS:
@@ -257,7 +321,7 @@ func save_state() -> Dictionary:
 	return state
 
 func restore_state(data: Variant) -> bool:
-	var legacy: bool = data is Dictionary and data.get("treasuries") is PackedInt32Array and data.treasuries.size() == 2
+	var legacy: bool = Roster.CITY_COUNT == 3 and data is Dictionary and data.get("treasuries") is PackedInt32Array and data.treasuries.size() == 2
 	if legacy:
 		data = data.duplicate(true)
 		data.treasuries.append(2100)
@@ -268,7 +332,18 @@ func restore_state(data: Variant) -> bool:
 				data[key].append(-1 if key == "raid_alarm_gates" else 0)
 	if not data is Dictionary or not valid_save_header(data):
 		return false
-	var saved_alarms: Variant = data.get("raid_alarm_gates", PackedInt32Array([-1, -1, -1]))
+	if data.has("factions") and not factions.restore(data.factions):
+		return false
+	if data.has("specialties") and not specialties.restore(data.specialties):
+		return false
+	if not data.get("next_trade_search",0.0) is float or not is_finite(data.get("next_trade_search",0.0)):
+		return false
+	next_trade_search = data.get("next_trade_search",0.0)
+	if data.has("mines") and not mines.restore(data.mines,data.last_day):
+		return false
+	if data.has("smithies") and not smithies.restore(data.smithies):
+		return false
+	var saved_alarms: Variant = data.get("raid_alarm_gates", Roster.ints(Roster.CITY_COUNT,-1))
 	if not saved_alarms is PackedInt32Array or saved_alarms.size() != town.gates.size():
 		return false
 	for city in saved_alarms.size():
@@ -283,7 +358,7 @@ func restore_state(data: Variant) -> bool:
 		if saved.rival == people.size():
 			return false
 		var person := Resident.new("", "", "", Vector2.ZERO, 0)
-		if not person.restore_state(saved, data.last_day):
+		if not person.restore_state(saved, data.last_day) or person.plan_at > data.now + Schedule.PLAN_SECONDS[0] * person.plan_factor:
 			return false
 		people.append(person)
 		rivals.append(saved.rival)
@@ -310,6 +385,7 @@ func restore_state(data: Variant) -> bool:
 		restored_plants.append(plant)
 	if not village.restore(data.get("village", {"treasury": 0, "stock": PackedInt32Array([0, 0, 0]), "shipped": 0}), restored_plants, restored_living):
 		return false
+	if not bodies.restore(data.get("bodies",{})):return false
 	var restored_remains: Array[Dictionary] = []
 	for record in data.remains:
 		var body := restore_remains(record)
@@ -371,7 +447,9 @@ func restore_state(data: Variant) -> bool:
 		return false
 	if not data.get("last_visit_day", -1) is int or data.get("last_visit_day", -1) < -1 or data.get("last_visit_day", -1) > data.last_day:
 		return false
-	var visits: Variant = data.get("last_visit_days", PackedInt32Array([-1, data.get("last_visit_day", -1), -1]))
+	var defaults := Roster.ints(Roster.CITY_COUNT,-1)
+	defaults[1] = data.get("last_visit_day", -1)
+	var visits: Variant = data.get("last_visit_days", defaults)
 	if not visits is PackedInt32Array or visits.size() != CAPACITIES.size():
 		return false
 	for day in visits:
@@ -383,8 +461,21 @@ func restore_state(data: Variant) -> bool:
 		return false
 	last_craft_day = craft_day
 	next_market_check = data.get("next_market_check", 0.0)
+	if not schedule.restore(data.get("pending_decisions", {}), people):
+		return false
 	all_people = people
+	next_town_uid=0
+	for person in people:
+		if person.uid.begins_with("town/"):
+			next_town_uid=maxi(next_town_uid,person.uid.trim_prefix("town/").to_int()+1)
+	for index in people.size():
+		people[index].social_id=index
+		assign_identity(people[index])
 	living = restored_living
+	if data.has("guilds") and not guilds.restore(data.guilds,people):
+		return false
+	if not specialties.restore_orders(self,data.get("trade_orders",[]),data.now):
+		return false
 	for city in town.city_areas.size():
 		var artisan := office_holder(city, &"alchemist")
 		market.register_artisan(city, null)
@@ -399,15 +490,26 @@ func restore_state(data: Variant) -> bool:
 	plants = restored_plants
 	remains = restored_remains
 	treasuries = data.treasuries.duplicate()
-	black_business_cash = data.get("black_business_cash", PackedInt32Array(STARTING_BUSINESS_CASH)).duplicate()
-	white_business_cash = data.get("white_business_cash", PackedInt32Array(STARTING_BUSINESS_CASH)).duplicate()
-	jade_business_cash = data.get("jade_business_cash", PackedInt32Array(STARTING_BUSINESS_CASH)).duplicate()
+	if data.has("businesses"):
+		businesses = data.businesses.duplicate(true)
+	else:
+		for city in Roster.CITY_COUNT:
+			var key: String = Roster.CITIES[city].key + "_business_cash"
+			businesses[city] = data.get(key,PackedInt32Array(STARTING_BUSINESS_CASH)).duplicate()
 	for account in CITY_ACCOUNTS:
-		set(account, data.get(account, PackedInt32Array([0, 0, 0])).duplicate())
+		set(account, data.get(account, Roster.ints(Roster.CITY_COUNT)).duplicate())
 	rng.seed = data.rng_seed
 	rng.state = data.rng_state
 	now = data.now
 	last_day = data.last_day
+	if data.has("grove_seed"):
+		if not data.grove_seed is int:
+			return false
+		grove.setup(town, walkable_land, data.grove_seed)
+	if data.has("longevity_harvest") and not grove.restore(data.longevity_harvest, last_day):
+		return false
+	for actor in living:
+		actor.life.today = last_day
 	next_decisions = data.next_decisions
 	next_ferry = data.next_ferry
 	arrival_number = data.arrival_number
@@ -441,19 +543,39 @@ func restore_state(data: Variant) -> bool:
 			if room in Town.BARRACKS_IDS and town.building_at(person.path[person.path_index], 0.0) != room:
 				var goal := person.path[-1]
 				route_to(person, goal, town.city_at(goal))
-	if not data.has("black_business_cash"):
+	if not data.has("businesses") and not data.has("black_business_cash"):
 		add_black_trader()
-	if not sect.restore(all_people, add_person):
+	if data.has("economy") and not economy.restore(data.economy,last_day):
 		return false
-	if not orders.restore_state(data.get("orders", {}), sect, bands, petitions.inbox, now, data.get("sect_influence", PackedInt32Array([0, 0, 0]))):
+	if economy.books[Factions.BRANCHES].closed:
+		sect.members.clear()
+		sect.formation.clear()
+	elif not sect.restore(all_people, add_person, economy.books[Factions.BRANCHES].get("rebuilt",false)):
+		return false
+	if not orders.restore_state(data.get("orders", {}), sect, bands, petitions.inbox, now, data.get("sect_influence", Roster.ints(Roster.CITY_COUNT))):
 		return false
 	if legacy:
-		populate_jade()
+		populate_inland()
 	if not portals.setup(town, all_people, add_person, last_day):
 		return false
-	if data.has("factions") and not factions.restore(data.factions):
+	for side in Pharmacy.SIDES:
+		if economy.books[side].closed and (factions.hero == side or living.any(func(p): return Factions.of(p) == side)):
+			return false
+	if data.has("expeditions") and not expeditions.restore(data.expeditions,self):
 		return false
-	if data.has("campaigns") and not campaigns.restore(data.campaigns, all_people):
+	if not abodes.restore(data.get("abodes",{}),self):
+		return false
+	if data.has("ties") and not ties.restore(data.ties,self):
+		return false
+	if data.has("families") and not families.restore(data.families,all_people,last_day):
+		return false
+	if data.has("pharmacy") and not pharmacy.restore(data.pharmacy):
+		return false
+	if village.last_tribute_day > last_day:
+		return false
+	if data.has("campaigns") and not campaigns.restore(data.campaigns, all_people, grove.points, now):
+		return false
+	if data.has("transport") and not transport.restore(data.transport,self):
 		return false
 	if not data.get("settlement_watch", false):
 		Watch.review(self, true)
@@ -465,6 +587,10 @@ func rescale_saved_clock(calendar_scale: float, runtime_offset: float) -> void:
 	now *= calendar_scale
 	for group in campaigns.groups:
 		group.until *= calendar_scale
+		if group.has("watch_start"):
+			group.watch_start *= calendar_scale
+		if group.has("claim_since"):
+			group.claim_since *= calendar_scale
 	for posting in orders.postings.values():
 		posting.issued *= calendar_scale
 	for site in attack_sites.values():
@@ -473,6 +599,7 @@ func rescale_saved_clock(calendar_scale: float, runtime_offset: float) -> void:
 	if next_decisions > 0.0:
 		next_decisions += runtime_offset
 	for person in all_people:
+		person.plan_at = 0.0
 		person.last_income_at *= calendar_scale
 		person.shift_ends_at *= calendar_scale
 		person.hunt_until *= calendar_scale
@@ -485,14 +612,22 @@ func rescale_saved_clock(calendar_scale: float, runtime_offset: float) -> void:
 	schedule.rebuild(living, SHIFT_TASKS)
 
 static func valid_save_header(data: Dictionary) -> bool:
-	for key in ["black_business_cash", "white_business_cash", "jade_business_cash"]:
+	if data.has("businesses"):
+		if not data.businesses is Array or data.businesses.size() != Roster.CITY_COUNT:
+			return false
+		for cash in data.businesses:
+			if not Resident.valid_stack(cash, SHIFT_TASKS.size()):
+				return false
+	for city in Roster.CITY_COUNT:
+		var key: String = Roster.CITIES[city].key + "_business_cash"
 		if data.has(key) and not Resident.valid_stack(data[key], SHIFT_TASKS.size()):
 			return false
 	for account in CITY_ACCOUNTS:
 		if data.has(account) and not Resident.valid_stack(data[account], CAPACITIES.size()):
 			return false
-	if data.has("shop_tax_remainder") and (data.shop_tax_remainder[0] >= 100 or data.shop_tax_remainder[1] >= 100):
-		return false
+	for rest in data.get("shop_tax_remainder", []):
+		if rest >= 100:
+			return false
 	for flag in ["gate_lanes", "white_gate_arrival_routes", "black_crane_arrival_routes", "settlement_watch"]:
 		if data.has(flag) and not data[flag] is bool:
 			return false
@@ -535,9 +670,18 @@ static func restore_band(data: Variant, people: Array[Resident]) -> Dictionary:
 	var members: Array = []
 	for index in data.members:
 		members.append(people[index])
-	return {"name": data.name, "camp": data.camp, "members": members, "raid_city": data.raid_city,
+	var result:={"name": data.name, "camp": data.camp, "members": members, "raid_city": data.raid_city,
 		"raid_goal": data.get("raid_goal", "shop" if data.raid_city < 0 else "treasury"), "last_target": data.get("last_target", -1),
 		"last_raid": data.last_raid, "split_rule": data.split_rule}
+	if data.has("id"):
+		var domains=preload("res://regional_domains.gd")
+		if not domains.valid_camp(data) or data.get("point")!=data.camp:return {}
+		for key in ["id","supplies","wins"]:
+			if not data.get(key) is int or data[key]<0:return {}
+			result[key]=data[key]
+		result.point=data.camp
+		for key in domains.camp_fields():result[key]=data[key]
+	return result
 
 static func restore_plant(data: Variant) -> Dictionary:
 	if not data is Dictionary or not data.get("point") is Vector2 or not data.point.is_finite():
@@ -568,16 +712,26 @@ static func restore_remains(data: Variant) -> Dictionary:
 	var beast_id: Variant = data.get("beast_id", -1)
 	if not beast_id is int or beast_id < -1 or (beast_id >= 0 and species.is_empty()):
 		return {}
+	var longevity: Variant = data.get("longevity", PackedInt32Array([0,0,0,0,0]))
+	if not Resident.valid_stack(longevity, 5):
+		return {}
 	var plants: Variant = data.get("spirit_herbs", Mountains.empty_stock())
 	if not Resident.valid_stack(plants, Mountains.HERBS.size()):
 		return {}
 	var materials: Variant = BeastLoot.restore_stack(data.get("beast_materials", BeastLoot.drops(species, rank)))
 	if materials == null:
 		return {}
-	return {"point": data.point, "name": data.name, "silver": data.silver, "bag": data.bag,
+	var ore: Variant = Mines.unpack(data.get("ore",Mines.empty()))
+	var wares: Variant = data.get("wares",Specialties.empty())
+	if not Mines.valid(ore) or not Resident.valid_stack(wares,2):
+		return {}
+	var artifacts: Variant = data.get("artifacts",Cultivation.Equipment.empty())
+	if not Cultivation.Equipment.valid(artifacts):
+		return {}
+	return {"wares":wares.duplicate(),"ore":ore.duplicate(),"artifacts": Cultivation.Equipment.load_stack(artifacts), "point": data.point, "name": data.name, "silver": data.silver, "bag": data.bag,
 		"wildlife_kill": data.wildlife_kill, "decays_at": data.decays_at, "scrolls": data.scrolls.duplicate(),
 		"pills": data.pills.duplicate(), "medicines": data.medicines.duplicate(), "herbs": data.herbs.duplicate(),
-		"beast_materials": materials, "spirit_herbs": plants.duplicate(),
+		"beast_materials": materials, "spirit_herbs": plants.duplicate(), "longevity": longevity.duplicate(),
 		"rank": rank, "technique": technique, "species": species, "beast_id": beast_id}
 
 func setup(layout: Town, shops: Market, animals: RefCounted, land: Callable, hit_player: Callable,
@@ -588,7 +742,11 @@ func setup(layout: Town, shops: Market, animals: RefCounted, land: Callable, hit
 	market = shops
 	market.sale_completed.connect(tax_shop_sale)
 	wildlife = animals
+	if wildlife != null:
+		wildlife.beast_slain.connect(on_beast_slain)
+		wildlife.rescue.connect(on_rescue)
 	walkable_land = land
+	grove.setup(town, land, seed)
 	hero_hit = hit_player
 	hero_status = player_status
 	rng.seed = seed + 1705
@@ -621,38 +779,63 @@ func setup(layout: Town, shops: Market, animals: RefCounted, land: Callable, hit
 	spawn_merchant()
 	add_black_trader()
 	sect.populate(add_person)
-	populate_jade()
+	populate_inland()
 	portals.setup(town, all_people, add_person, last_day)
 	Factions.populate(add_person)
+	Factions.populate_schools(add_person)
+	for p in living:
+		if Pharmacy.teacher(p):
+			Pharmacy.train(p)
+		if p.office in [&"sect_head",&"crimson_head"]:
+			p.receive_artifact(2)
+			p.receive_artifact(Cultivation.Equipment.SHELL)
+		elif p.office == &"crimson_scout" or p.person_name == "Лу Ин":
+			p.receive_artifact(0)
+			p.receive_artifact(Cultivation.Equipment.JADE)
 	village.populate(self)
+	for city in town.city_areas.size():
+		add_office_holder(Smithies.NAMES[city],&"smith",city,SHIFT_BUILDINGS[city][1],3)
+	for side in Roster.sect_ids:
+		smithies.appoint(self,side)
 
-func populate_jade() -> void:
-	add_office_holder("Шэнь Юй", &"lord", 2, Town.JADE_LORD_HOUSE, 3)
-	add_office_holder("Лин Чжи", &"alchemist", 2, Town.JADE_ALCHEMIST, 1)
-	add_office_holder("Тао Вэнь", &"tavern", 2, Town.JADE_TAVERN, 5)
-	add_office_holder("Фан Хэ", &"trader", 2, Town.JADE_TRADE, 1)
-	for index in 12:
-		var point := town.portals[2] + Vector2(4 + index % 4 * 3, 10 + index / 4.0 * 4)
-		var person := new_traveler(nearest_walkable(2, point))
-		person.home_city = 2
-		person.market_city = 2
-		person.role = "Горожанин"
-		add_person(person)
-	sow_herbs(2, 3)
-	# The second carrier starts at the importing end and must buy a real load.
-	var merchant := new_traveler(town.portals[2])
-	merchant.role = "Путевой торговец"
-	merchant.task = &"merchant"
-	merchant.market_city = 2
-	merchant.silver = 750
-	add_person(merchant)
-	start_merchant_trip(merchant, 2)
+func populate_inland() -> void:
+	for city in range(2, Roster.CITY_COUNT):
+		var staff: Array = Roster.CITIES[city].staff
+		add_office_holder(staff[0], &"lord", city, LORD_HOUSES[city], 3)
+		add_office_holder(staff[1], &"alchemist", city, ALCHEMISTS[city], 1)
+		add_office_holder(staff[2], &"tavern", city, Town.TAVERNS[city], 5)
+		add_office_holder(staff[3], &"trader", city, Town.TRADERS[city], 1)
+		for index in 12:
+			var point := town.portals[city] + Vector2(4 + index % 4 * 3, 10 + index / 4.0 * 4)
+			var person := new_traveler(nearest_walkable(city, point))
+			person.home_city = city
+			person.market_city = city
+			person.role = "Горожанин"
+			add_person(person)
+		sow_herbs(city, 3)
+		var merchant := new_traveler(town.portals[city])
+		merchant.role = "Путевой торговец"
+		merchant.task = &"merchant"
+		merchant.market_city = city
+		merchant.silver = 750
+		add_person(merchant)
+		start_merchant_trip(merchant, city)
 
 func add_black_trader() -> void:
 	if office_holder(1, &"trader") == null:
 		add_office_holder("Чэн Хай", &"trader", 1, Town.BLACK_TRADE, 1)
 
-func add_person(person: Resident) -> void:
+func assign_identity(person:Resident) -> void:
+	if not person.uid.is_empty():return
+	next_town_uid=maxi(next_town_uid,person.social_id)
+	person.uid="town/%d"%next_town_uid
+	next_town_uid+=1
+
+func add_person(person: Resident, initialize_life := true) -> void:
+	if initialize_life:
+		person.life.start_resident(person.person_name, person.cultivation, last_day)
+	person.social_id=all_people.size()
+	assign_identity(person)
 	all_people.append(person)
 	living.append(person)
 	_wildlife_cells.clear()
@@ -665,8 +848,11 @@ func add_office_holder(person_name: String, office: StringName, city: int, build
 		person.practice_hours = Resident.LORD_PRACTICE_HOURS
 	person.home_city = city
 	person.silver = 100
+	if office == &"smith":
+		assign_office(person,office,city)
 	add_person(person)
-	assign_office(person, office, city)
+	if office != &"smith":
+		assign_office(person,office,city)
 
 func office_position(building_id: int) -> Vector2:
 	return Vector2(town.buildings[building_id].foot) - Vector2(1.2, 1.7)
@@ -695,7 +881,12 @@ func assign_office(person: Resident, office: StringName, city: int) -> void:
 			person.role = "Алхимик"
 			train_artisan(person, city)
 		&"tavern": person.role = "Хозяин таверны"
-		&"trader": person.role = "Смотритель торгового двора"
+		&"trader":
+			person.role = "Смотритель торгового двора"
+		&"smith":
+			person.point = town.buildings[person.home_room].foot + Vector2(1.75,-1.7)
+			person.practice_hours = Vector2(20,6)
+			Smithies.train(person,false)
 
 func train_artisan(person: Resident, city: int) -> void:
 	if person.cultivation == null:
@@ -706,12 +897,15 @@ func train_artisan(person: Resident, city: int) -> void:
 		# City professionals have a copy of the workshop manual and its recipes.
 		c.learn_manual(Cultivation.ALCHEMY)
 		c.manual_levels[Cultivation.ALCHEMY] = mini(c.rank, 20)
-		c.alchemy.skill = maxi(c.alchemy.skill, 45 if city != 1 else 60)
 		if c.rank < 10:
 			c.select_manual(Cultivation.ALCHEMY)
 			person.practice_hours = Resident.LORD_PRACTICE_HOURS
 	for id in 7:
 		c.alchemy.learn(id)
+	c.alchemy.learn(Alchemy.LONGEVITY)
+	if city == Market.CORE_PILL_CITY:
+		c.alchemy.learn(Alchemy.LONGEVITY + 1)
+		c.alchemy.learn(Alchemy.LONGEVITY + 2)
 	market.register_artisan(city, c)
 
 func office_holder(city: int, office: StringName) -> Resident:
@@ -747,7 +941,7 @@ func new_traveler(point: Vector2) -> Resident:
 func free_beds() -> PackedInt32Array:
 	var slots := PackedInt32Array()
 	for city in town.city_areas.size():
-		slots.append(0 if under_attack(city) else maxi(0, CAPACITIES[city] - population(city)))
+		slots.append(0 if under_attack(city) else maxi(0, capacity[city] - population(city)))
 	return slots
 
 func settlement_slots() -> PackedInt32Array:
@@ -757,8 +951,8 @@ func settlement_slots() -> PackedInt32Array:
 			slots[resident.market_city] -= 1
 	return slots
 
-func ferry_arrives(count: int, initial := false) -> void:
-	if not initial:
+func ferry_arrives(count: int, initial := false, announced:=false) -> void:
+	if not initial and not announced:
 		news_recorded.emit("В Белый Журавль прибыла лодка. Пассажиров на борту — %d." % count, null, 0)
 	var slots := settlement_slots()
 	var guard := Watch.officer(self, 0)
@@ -792,12 +986,12 @@ func ferry_arrives(count: int, initial := false) -> void:
 			continue
 		passenger.task = &"arrival"
 		passenger.market_city = 1 if index % 3 == 2 else 0
-		if not initial and index == 9:
-			passenger.market_city = 2
+		if not initial and index == count-1 and count>=5 and slots.size() > 2:
+			passenger.market_city = 2 + last_day % (slots.size() - 2)
 		if not initial and index < 3:
 			var priority := 0
 			for city in slots.size():
-				var missing: int = 20 - (CAPACITIES[city] - slots[city])
+				var missing: int = 20 - (capacity[city] - slots[city])
 				if missing > priority and recovering(city):
 					priority = missing
 					passenger.market_city = city
@@ -828,7 +1022,7 @@ func route_arrival(person: Resident) -> void:
 		route_south_gate_arrival(person, true)
 	elif origin < 0 and person.point.y >= Town.GATE.y - Town.WALL_THICKNESS and person.point.distance_to(Vector2(Town.SPAWN)) < 70.0:
 		route_south_gate_arrival(person, false)
-	elif city == 1 and origin != 2:
+	elif city == 1 and origin < 1:
 		if origin == 0 and can_pay_portal(person, portals.fare(origin, city)):
 			route_between_cities(person, arrival_destination(person), city)
 		else:
@@ -851,18 +1045,16 @@ func route_black_crane_arrival(person: Resident, origin: int) -> void:
 		set_route(person, local_path(1, person.point, destination))
 		return
 
-	var points := PackedVector2Array()
-	if origin == 0:
-		var departure := gate_lane(person, 0, Town.NORTH_GATE, false)
-		points = departure_path(0, person.point, departure, Vector2.DOWN)
-	for waypoint in town.intercity_road:
-		if waypoint.y >= Town.NORTH_GATE.y or waypoint.y <= gate.y:
-			continue
-		if origin == 0 or waypoint.y < person.point.y - 0.35:
-			points.append(Vector2(waypoint.x + lane.x - gate.x, waypoint.y))
-	if person.point.y > gate.y + 0.5 or origin == 0:
-		points.append(Vector2(lane.x, gate.y + GATE_PASS_DEPTH))
-		points.append(lane)
+	if origin < 0:
+		route_to(person,destination,1)
+		return
+	var points := departure_path(0,person.point,gate_lane(person,0,Town.NORTH_GATE,false),Vector2.DOWN)
+	# Keep the approach lane until the turn into the district.
+	var road := town.intercity_road
+	for i in range(road.find(Town.NORTH_GATE)+1, road.find(gate)):
+		points.append(road[i])
+	points.append(Vector2(lane.x, gate.y + GATE_PASS_DEPTH))
+	points.append(lane)
 	points.append(arrival)
 	points.append(destination)
 	set_route(person, points)
@@ -912,7 +1104,7 @@ func settle_arrival(person: Resident) -> void:
 	if town.city_at(person.point) != city:
 		route_arrival(person)
 		return
-	if population(city) < CAPACITIES[city] and not person.oath.enemy_of(city):
+	if population(city) < capacity[city] and not person.oath.enemy_of(city):
 		var migrant := person.role == "Переселенец"
 		person.home_city = city
 		person.role = "Горожанин"
@@ -938,22 +1130,48 @@ func settle_arrival(person: Resident) -> void:
 func resettle_waiters() -> void:
 	Watch.review(self)
 
-func spawn_merchant() -> void:
+# Residents have first refusal via seek_trade. A vacancy still open on market
+# day brings one new trader with their own capital through the White Crane gate.
+func replace_merchants() -> void:
+	if last_day % 3 != 0 or town.city_areas.size() < 2:
+		return
+	var covered := {}
+	var active := 0
+	for p in living:
+		if p.task in [&"merchant",&"trade_tip"] and p.home_city <= 0 and guilds.trip_for(self,p).is_empty():
+			covered[p.market_city] = true
+			active += 1
+	if active >= town.city_areas.size() - 1:
+		return
+	for city in range(1,town.city_areas.size()):
+		if not covered.has(city):
+			spawn_merchant(city,true)
+			return
+
+func spawn_merchant(destination := 1,replacement := false) -> void:
 	if town.city_areas.size() < 2:
 		return
 	var merchant := new_traveler(town.portals[0])
 	merchant.role = "Путевой торговец"
 	merchant.task = &"merchant"
-	merchant.market_city = 1
-	merchant.merchant_destination = 1
+	merchant.market_city = destination
+	merchant.merchant_destination = destination
 	merchant.silver = 750
 	add_person(merchant)
+	if replacement:
+		news_recorded.emit("%s прибыл в Белый Журавль, чтобы заняться путевой торговлей." % merchant.person_name,merchant,0)
 	trade_at_shop(merchant)
 
 func local_quote(city := 1) -> Dictionary:
 	if office_holder(city, &"alchemist") == null:
 		return {}
-	return Freight.attach_prices(market, city, market.freight_quote(city) if city > 0 else {})
+	var quote := Freight.attach_prices(market, city, market.freight_quote(city) if city > 0 else {})
+	if Specialties.product(city) >= 0:
+		quote.industry = specialties.bids(self,city)
+	var bulletin := guilds.bulletin(self,city)
+	if not bulletin.is_empty():
+		quote.guild = bulletin
+	return quote
 
 func trade_rumor(city: int, source := -1) -> String:
 	if source < 0:
@@ -962,7 +1180,7 @@ func trade_rumor(city: int, source := -1) -> String:
 		return ""
 	var packet := news.latest(city, source)
 	var quote: Dictionary = local_quote(city) if city == source else packet.get("quote", {})
-	if city != source and (packet.is_empty() or packet.at < now - WorldNews.RUMOR_DAYS * DAY):
+	if city != source and (packet.is_empty() or not WorldNews.fresh(packet,now - WorldNews.RUMOR_DAYS * DAY)):
 		return ""
 	if not quote.has("price") or quote.price <= Market.IMPORT_PRICE or quote.bids.is_empty():
 		return ""
@@ -1004,20 +1222,32 @@ func estimate_trip(person: Resident, destination: int, opening := false) -> Dict
 	else:
 		bids = quote.bids
 	var protected_trip := escorts.has(person) or wants_escort(person, destination)
+	var best := outbound_offer(person,destination,opening,quote,bids,protected_trip,false)
+	# Teams are available with an escort. Owners can also hitch their own horse.
+	if not opening and (protected_trip or person.horse):
+		var wagon := outbound_offer(person,destination,opening,quote,bids,protected_trip,true)
+		if not wagon.is_empty() and (best.is_empty() or wagon.daily > best.daily):
+			return wagon
+	return best
+
+func outbound_offer(person: Resident, destination: int, opening: bool, quote: Dictionary, bids: PackedInt32Array, protected_trip: bool, cart: bool) -> Dictionary:
+	var rent := Freight.rent(person) if cart else 0
 	var fee := ESCORT_FEE if protected_trip and not escorts.has(person) else 0
-	var expenses := fee + 2 * MERCHANT_ENTRY_DUTY
+	var expenses := fee + rent + 2 * MERCHANT_ENTRY_DUTY
 	var cost := market.price_at(0, Market.Item.MEDICINE_FIRST)
 	var supply := maxi(0, market.stock[0][Market.Item.MEDICINE_FIRST] - Market.LOCAL_RESERVE)
 	var owned := person.medicines[0]
 	var budget := maxi(0, person.silver - expenses)
 	@warning_ignore("integer_division")
-	var count := mini(bids.size(), owned + mini(supply, budget / cost))
+	var count := mini(mini(bids.size(),Freight.pill_slots(person,cart)), owned + mini(supply, budget / cost))
 	if count < owned or person.silver < expenses:
 		return {}
 	var revenue := 0
 	for unit in count:
 		revenue += bids[unit]
-	var herb_plan := Freight.plan(market, person, 0, quote, budget - (count - owned) * cost, revenue)
+	var herb_plan := Freight.plan(market, person, 0, quote, budget - (count - owned) * cost, revenue, Freight.CART if cart else Freight.capacity(person))
+	if cart and not Freight.needs_cart(person,herb_plan,count):
+		return {}
 	revenue += herb_plan.sales
 	if revenue == 0:
 		return {}
@@ -1026,9 +1256,9 @@ func estimate_trip(person: Resident, destination: int, opening := false) -> Dict
 		risk = ceili(revenue * (PROTECTED_RISK if protected_trip else UNESCORTED_RISK))
 	var margin := revenue - (count - owned) * cost - expenses - risk - int(herb_plan.cost)
 	var distance := town.freight_distances[destination]
-	var duration := 2.0 * distance / person.walking_speed()
+	var duration := 2.0 * distance / Caravans.speed(person,cart)
 	return {"city": destination, "buy": count - owned, "margin": margin, "daily": margin * DAY / duration,
-		"fee": fee, "risk": risk, "distance": distance, "bid": bids[0] if count > 0 else 0, "opening": opening, "herbs": herb_plan}
+		"fee": fee, "risk": risk, "distance": distance, "bid": bids[0] if count > 0 else 0, "opening": opening, "herbs": herb_plan, "cart":cart, "rent":rent}
 
 func trade_margin(person: Resident, destination := -1) -> int:
 	if destination < 0:
@@ -1068,7 +1298,7 @@ func seek_trade(speaker: Resident) -> void:
 	var covered := {}
 	var carriers := 0
 	for person in living:
-		if person.task in [&"merchant", &"trade_tip"]:
+		if person.task in [&"merchant", &"trade_tip"] and person.home_city <= 0 and guilds.trip_for(self,person).is_empty():
 			covered[person.market_city] = true
 			carriers += 1
 			if carriers >= town.city_areas.size() - 1:
@@ -1109,25 +1339,36 @@ func hear_trade_tip(person: Resident) -> void:
 	news_recorded.emit("%s узнал в таверне закупочные цены. Рассматривает рейс в %s." % [person.person_name, Town.DESTINATIONS[person.market_city]], person, 0)
 	trade_at_shop(person)
 
-func hire_escort(merchant: Resident) -> bool:
-	if not merchant.alive or merchant.task != &"merchant" or escorts.has(merchant) or merchant.silver < ESCORT_FEE:
-		return false
+func escort_candidate(merchant: Resident, city: int) -> Resident:
 	var recruit: Resident
 	for candidate in living:
-		if candidate == merchant or not free_for_trade(candidate, 0) or candidate.health() < Resident.MORTAL_MAX_HP * 0.8:
+		if candidate == merchant or not free_for_trade(candidate,city) or candidate.health() < Resident.MORTAL_MAX_HP * 0.8 or candidate.admission.pending() or candidate.mountain_id >= 0:
 			continue
 		if recruit == null or candidate.strength() > recruit.strength():
 			recruit = candidate
+	return recruit
+
+func hire_escort(merchant: Resident, city := -1, purse := {}) -> bool:
+	if not merchant.alive or merchant.task != &"merchant" or escorts.has(merchant) or purse.get("cash",merchant.silver) < ESCORT_FEE:
+		return false
+	if city < 0:
+		city = maxi(merchant.home_city,0)
+	if city < 0 or town.city_at(merchant.point) != city:
+		return false
+	var recruit := escort_candidate(merchant,city)
 	if recruit == null:
 		return false
 	escorts[merchant] = recruit
-	merchant.silver -= ESCORT_FEE
+	if purse.is_empty():
+		merchant.silver -= ESCORT_FEE
+	else:
+		purse.cash -= ESCORT_FEE
 	recruit.silver += ESCORT_FEE
 	recruit.last_income_at = now
 	recruit.task = &"escort"
 	recruit.activity = "Охраняет торговца · " + merchant.person_name
-	route_to(recruit, merchant.point, 0)
-	news_recorded.emit("%s нанял охрану за %d серебра. В рейс идёт %s." % [merchant.person_name, ESCORT_FEE, recruit.person_name], merchant, 0)
+	route_to(recruit, merchant.point, city)
+	news_recorded.emit("%s нанял охрану за %d серебра. В рейс идёт %s." % [merchant.person_name, ESCORT_FEE, recruit.person_name], merchant, city)
 	return true
 
 func release_escort(merchant: Resident) -> void:
@@ -1136,23 +1377,24 @@ func release_escort(merchant: Resident) -> void:
 	if worker == null or not worker.alive:
 		return
 	worker.last_income_at = now
-	if town.city_at(worker.point) == 0:
+	if town.city_at(worker.point) == worker.home_city:
 		end_trade_errand(worker)
 	else:
 		worker.task = &"escort_return"
 		worker.activity = "Возвращается после охраны рейса"
-		route_between_cities(worker, town.portals[0], 0)
+		route_between_cities(worker, town.portals[worker.home_city], worker.home_city)
 
 func intercept_beast(client: Resident, source: Vector2, radius: float) -> Resident:
-	var guard: Resident = escorts.get(client)
+	var guard: Resident = campaigns.escort(self,client) if client.task == Campaigns.TASK else escorts.get(client)
 	if guard == null or not guard.alive or guard.point.distance_to(client.point) > 4.0:
 		return null
 	if guard.point.distance_to(source) >= radius or not local_segment_clear(guard.point, source):
 		return null
 	return guard
 
-func follow_carrier(worker: Resident) -> void:
-	var escort_client: Resident = escorts.find_key(worker)
+func follow_carrier(worker: Resident, escort_client: Resident = null) -> void:
+	if escort_client == null:
+		escort_client = escorts.find_key(worker)
 	if escort_client == null:
 		end_trade_errand(worker)
 		return
@@ -1178,21 +1420,25 @@ func follow_carrier(worker: Resident) -> void:
 		worker.path.clear()
 		worker.path_index = 0
 	elif worker.path.is_empty() or worker.path[-1].distance_to(escort_client.point) >= 1.0:
-		if distance > 6.0 and town.city_at(worker.point) == 0:
-			route_to(worker, escort_client.point, 0)
+		if distance > 6.0 and escort_client.task == Campaigns.TASK:
+			route_to(worker,escort_client.point,town.city_at(escort_client.point))
+		elif distance > 6.0 and town.city_at(worker.point) >= 0:
+			route_to(worker, escort_client.point, town.city_at(escort_client.point))
 		else:
 			set_route(worker, PackedVector2Array([escort_client.point]))
 
 func wants_insight(person: Resident) -> bool:
 	var day := int(now / DAY)
 	return person.cultivation != null and person.cultivation.insight_day != day and person.cultivation.can_take_insight(day) \
-		and person.medicines[Market.INSIGHT] == 0 \
+		and person.medicines[Market.INSIGHT] == 0 and not ties.goals.pursuing(person,ties.goals.WEALTH) \
 		and market.can_buy(person.home_city, Market.INSIGHT_OFFER, person.silver - Finances.reserve(person, market))
 
 func herb_buyer_city(person: Resident) -> int:
 	return 0 if Sect.belongs(person) else Gathering.city_for(person)
 
 func free_to_sell_herbs(person: Resident, city: int) -> bool:
+	if person.pending_fruit():
+		return false
 	if person.cultivation == null or person.contract_city >= 0 or person.admission.pending() or person.on_trip \
 			or person.mountain_id >= 0 or person.rival != null or person.cultivation.breaking_through():
 		return false
@@ -1209,9 +1455,18 @@ func trade_surplus(person: Resident, city: int, commit: bool) -> int:
 		var rare := kind >= person.herbs.size()
 		var bag := person.spirit_herbs if rare else person.herbs
 		var index := kind - person.herbs.size() if rare else kind
+		if rare and index >= person.spirit_herbs.size():
+			bag = person.life.goods
+			index = 3 + index - person.spirit_herbs.size()
 		if bag[index] <= 0:
 			continue
 		var spare := bag[index]
+		if rare and index == 4:
+			if Factions.of(person) in Pharmacy.SIDES:
+				continue
+			spare -= person.hidden_fruit
+			if spare <= 0:
+				continue
 		if Independent.independent(person) and not rare:
 			spare -= 2 if kind in [0, 1] else 1
 			if spare <= 0:
@@ -1382,17 +1637,29 @@ func trade_at_shop(merchant: Resident) -> void:
 		return
 	if city == 0 and escorts.has(merchant) and merchant.merchant_destination == 0:
 		release_escort(merchant)
-	var vendor := office_holder(city, &"alchemist")
+	var vendor := trading_post_keeper(city) if merchant.industry_trip else office_holder(city, &"alchemist")
 	if vendor == null:
 		merchant.activity = "Ждёт открытия лавки"
 		return
 	var counter := vendor.point + SHOP_COUNTER_OFFSET
 	if merchant.point.distance_to(counter) > SHOP_COUNTER_REACH:
-		merchant.activity = "Идёт за товаром к алхимику" if city == 0 else "Идёт сдавать груз алхимику"
+		merchant.activity = "Идёт на торговый двор" if merchant.industry_trip else ("Идёт за товаром к алхимику" if city == 0 else "Идёт сдавать груз алхимику")
 		route_to(merchant, counter, city)
 		return
+	if not guilds.trip_for(self,merchant).is_empty():
+		guilds.Convoys.counter(self,merchant,city,guilds.accounts[guilds.trip_for(self,merchant).get("sponsor",merchant.home_city)])
+		return
+	if merchant.industry_trip:
+		specialties.counter(self,merchant,city)
+		return
+	if merchant.home_city > 0:
+		Caravans.local_counter(self,merchant,city)
+		return
 	if city == 0:
+		merchant.freight_stop = false
+		merchant.freight_cart = false
 		Freight.unload(self, merchant, city)
+		guilds.Partners.merchant(self,merchant,city)
 		merchant.injury().heal() # At the White Crane alchemist, without consuming freight.
 		var plan := choose_trip(merchant)
 		if not plan.is_empty() and plan.fee > 0 and not hire_escort(merchant):
@@ -1407,6 +1674,8 @@ func trade_at_shop(merchant: Resident) -> void:
 				merchant.activity = "Ждёт, когда алхимик сварит пилюли"
 			return
 		merchant.market_city = plan.city
+		if plan.cart:
+			Caravans.rent_cart(self,merchant,city)
 		var price := market.price_at(0, Market.Item.MEDICINE_FIRST)
 		var count := market.buy_freight(merchant.silver - 2 * MERCHANT_ENTRY_DUTY, plan.buy)
 		if count > 0:
@@ -1425,6 +1694,7 @@ func trade_at_shop(merchant: Resident) -> void:
 			var load_order := Freight.plan(market, merchant, city, report, merchant.silver - 2 * MERCHANT_ENTRY_DUTY, committed)
 			Freight.load_goods(self, merchant, city, load_order)
 	else:
+		guilds.finance_pills(self,city,merchant.medicines[0])
 		var cash := market.funds[city]
 		var count := market.receive_freight(merchant.medicines[0], city)
 		if count > 0:
@@ -1437,22 +1707,32 @@ func trade_at_shop(merchant: Resident) -> void:
 		if merchant.medicines[0] > 0:
 			merchant.activity = "Ждёт места в лавке" if market.stock[city][Market.Item.MEDICINE_FIRST] >= Market.IMPORT_LIMIT else "Ждёт оплаты за груз"
 			return
-		var packet := news.latest(city, 0)
-		if not packet.is_empty() and packet.at >= now - WorldNews.RUMOR_DAYS * DAY:
-			var back := Freight.plan(market, merchant, city, packet.quote, merchant.silver - MERCHANT_ENTRY_DUTY, 0)
-			Freight.load_goods(self, merchant, city, back)
+		guilds.Partners.merchant(self,merchant,city)
+		var next := Caravans.load_return(self,merchant,city)
+		start_merchant_trip(merchant,city,next)
+		return
 	start_merchant_trip(merchant, city)
 
-func start_merchant_trip(merchant: Resident, origin: int) -> void:
-	merchant.merchant_destination = maxi(1, merchant.market_city) if origin == 0 else 0
+func start_merchant_trip(merchant: Resident, origin: int, destination := -1) -> void:
+	if destination < 0:
+		destination = maxi(1, merchant.market_city) if origin == 0 else 0
+	merchant.merchant_destination = destination
 	merchant.merchant_duty_charged = false
 	merchant.merchant_robbed = false
 	merchant.activity = merchant_travel_text(merchant)
 	var path := local_path(origin, merchant.point, town.portals[origin])
 	path.append_array(merchant_route(merchant, origin, merchant.merchant_destination))
 	set_route(merchant, path)
+	caravan_departed.emit(merchant,origin,destination)
 
 func merchant_travel_text(merchant: Resident) -> String:
+	for kind in merchant.wares.size():
+		if merchant.wares[kind] > 0:
+			var convoy := "Караван · повозок %d · " % merchant.freight_carts if merchant.freight_cart else ""
+			return convoy+"Везёт в %s · %s ×%d" % [Town.DESTINATIONS[merchant.merchant_destination],Specialties.NAMES[kind],merchant.wares[kind]]
+	if merchant.freight_cart:
+		return "Грузовой караван в %s · травы %d/%d · пилюли %d/%d" % [Town.DESTINATIONS[merchant.merchant_destination],
+			Freight.cargo(merchant),Freight.CART,merchant.medicines[0],Market.IMPORT_LIMIT]
 	if Freight.cargo(merchant) > 0:
 		return "Везёт товар в %s · %s" % [Town.DESTINATIONS[merchant.merchant_destination], Freight.manifest(merchant)]
 	if merchant.merchant_destination == 0:
@@ -1464,42 +1744,79 @@ func collect_merchant_duty(merchant: Resident) -> void:
 	if merchant.merchant_duty_charged or city < 0 or town.city_at(merchant.point) != city:
 		return
 	merchant.merchant_duty_charged = true
-	var duty := mini(merchant.silver, MERCHANT_ENTRY_DUTY)
-	merchant.silver -= duty
+	caravan_arrived.emit(merchant,city)
+	var trip := guilds.trip_for(self,merchant)
+	var duty := mini(trip.get("cash",merchant.silver),MERCHANT_ENTRY_DUTY)
+	if trip.is_empty():
+		merchant.silver -= duty
+	else:
+		trip.cash -= duty
 	treasuries[city] += duty
 	merchant_duty_total[city] += duty
 	if duty > 0:
 		event_recorded.emit("Въездная пошлина · %s внёс %d серебра в казну. %s." % [merchant.person_name, duty, Town.CITY_NAMES[city]])
 
-func advance(delta: float, elapsed: float, speaker: Resident) -> void:
+# Cumulative microseconds, enabled only by the headless simulation runner.
+var profile_ticks := false
+var timings := {}
+
+func sample_cost(label: String,start: int) -> int:
+	var finish := Time.get_ticks_usec()
+	timings[label]=timings.get(label,0)+finish-start
+	return finish
+
+func advance(delta: float, elapsed: float, speaker: Resident, sim = null) -> void:
 	now = elapsed
+	transport.advance(self,sim,elapsed)
+	mines.refresh(int(elapsed/DAY))
 	market.advance_supply(delta / DAY)
 	var day := int(now / DAY)
 	if day > last_day:
+		# Close pending meditation before aging. Apply rewards in roster order.
+		var closing:=Schedule.Practice.new()
 		for person in living:
-			if person.pending_practice > 0.0:
-				settle_practice(person)
+			var seconds:=person.pending_practice
+			if seconds<=0:continue
+			person.pending_practice=0.0
+			if person.cultivation==null or person.cultivation.breaking_through():continue
+			var bonus:=0.5 if person.task==&"winter_visit" else Schedule.terrain(person,town)+abodes.bonus_for(self,person)
+			closing.add(person,seconds,bonus)
+		run_practice(closing,last_day)
 	while last_day < day:
-		last_day += 1
-		advance_day(last_day)
+		advance_day(last_day+1,sim)
+	if sim!=null:
+		guilds.pay_hero(sim)
 	var hour := fposmod(now, DAY) * 24.0 / DAY
 	sync_bodies()
+	if speaker != null:
+		speaker.plan_at = 0.0
+	schedule.release(now)
+	expeditions.tick(self,day,speaker)
+	var spirits := expeditions.lives
+	expeditions.patrols.rally(self,speaker)
+	spirits.ranges.war.update(self,spirits.ranges,spirits.free,speaker,sim)
+	var clock := Time.get_ticks_usec() if profile_ticks else 0
 	var practice := Schedule.Practice.new()
 	var thinking := now >= next_decisions
+	var spread := delta < Schedule.MIDDLE_INTERVAL and living.size() >= Schedule.MIN_SPREAD
+	var fatal_attempts: Array[Resident] = []
 	for person in living:
 		if person.pending_practice > 0.0 and (not person.meditating or person == speaker or not person.path.is_empty() \
 				or not person.managed or person.mountain_id >= 0 or person.office == &"portal" or person.admission.pending()):
 			settle_practice(person)
 		person.injury().advance(delta / DAY)
+		if transport.tickets.has(person):
+			continue
 		if person.oath.serving():
-			if person.guard_defending or person.den_order >= 0:
+			if person.guard_defending or person.den_order >= 0 or person.task in BorderResponse.TASKS:
 				person.oath.hours = minf(Contract.SHIFT, person.oath.hours + delta * 24.0 / DAY)
 			else:
 				person.oath.on_watch(person.point, town.gates, delta * 24.0 / DAY)
 		if person.cultivation != null and person.cultivation.breaking_through():
 			person.moving = false
 			person.reset_walk_recovery()
-			finish_resident_breakthrough(person)
+			if finish_resident_breakthrough(person):
+				fatal_attempts.append(person)
 			continue
 		if person == speaker and not person.guard_defending:
 			person.pending_walk = 0.0
@@ -1514,6 +1831,8 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 				and not person.admission.pending() and person.task not in [&"merchant", &"arrival"] \
 				and not person.walk_goal.is_finite() and not person.leaving_south_gate:
 			person.moving = false
+			if person.task != &"escort":
+				person.travel_mode = Transport.Mode.FOOT
 			person.pending_walk = 0.0
 			if person.room_point != person.point:
 				person.room = town.building_at(person.point, 0.0)
@@ -1522,14 +1841,23 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 				var interval := Schedule.interval(person.point.distance_squared_to(hero_body))
 				if now - maxf(person.strike_at, person.hurt_at) < 3.0 or person.guard_defending or person.rival != null:
 					interval = 0.0
+				elif interval > 0.0 and person.plan_at > now:
+					# Recompute the prediction only on entry or after a reload.
+					if person.pending_practice == 0.0 or person.practice_span < 0.0:
+						var bonus := Schedule.terrain(person, town)
+						if person.task == &"camp":
+							bonus += abodes.bonus_for(self,person)
+						person.practice_span = Schedule.practice_span(person, bonus)
+					interval = person.practice_span
 				person.pending_practice += delta
-				if thinking or person.pending_practice >= interval:
-					practice.add(person, person.pending_practice, Schedule.terrain(person, town))
+				if (thinking and not spread and person.plan_at <= now) or person.pending_practice >= interval:
+					var extra := abodes.bonus_for(self,person) if person.task==&"camp" else 0.0
+					practice.add(person, person.pending_practice, Schedule.terrain(person, town)+extra)
 					person.pending_practice = 0.0
 			continue
 		var previous_rank := person.cultivation.rank if person.cultivation != null else 0
 		var on_mountain_trip := person.mountain_id >= 0
-		var on_errand := person.task in [&"hunt", &"hunt_trade"] or person.task in TRADE_ERRANDS or person.task in Petitions.TASKS
+		var on_errand := person.task in Mines.TASKS or person.task in [&"hunt", &"hunt_trade", &"hunt_home"] or person.task in TRADE_ERRANDS or person.task in Petitions.TASKS
 		if person.office == &"portal":
 			portals.update_shift(person, day)
 			if person.meditating:
@@ -1541,14 +1869,17 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 			person.pending_walk = 0.0
 			# Limit a quiet off-screen walk to the wildlife tick. Keep guards,
 			# fights, conversations, gates and freight on the original clock.
-			if travel < Schedule.MIDDLE_INTERVAL and not thinking and not person.path.is_empty() \
-					and person.task in [&"visit_home", &"visit_white", &"visit_black", &"idle", &"sect", &"crimson"] \
+			if travel < Schedule.MIDDLE_INTERVAL and (not thinking or spread) and not person.path.is_empty() \
+					and person.task in QUIET_TRIPS \
 					and not person.paid_guard and not person.guard_defending and person.rival == null \
 					and now - maxf(person.strike_at, person.hurt_at) >= 3.0 and not person.admission.pending() \
 					and person.point.distance_squared_to(hero_body) > Schedule.NEAR * Schedule.NEAR and not nearby_gate(person.point).is_finite():
 				person.pending_walk = travel
 				continue
+			var travelling := not person.path.is_empty()
 			move_person(person, travel)
+			if travelling and person.path.is_empty():
+				person.plan_at = 0.0
 			if person.admission.pending():
 				advance_applicant(person, delta)
 			elif person.meditating and person.cultivation != null:
@@ -1566,17 +1897,29 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 			if person.room_point != person.point:
 				person.room = town.building_at(person.point, 0.0)
 				person.room_point = person.point
-	if practice.run(threaded_npcs):
-		npc_batches += 1
-	for i in practice.pupils.size():
-		var pupil := practice.pupils[i]
-		if pupil.merits != null and pupil.office == &"disciple":
-			advance_disciple_merits(pupil, practice.durations[i] * DAY, day)
-		check_cultivation_progress(pupil, practice.ranks[i])
+	# Death removes a resident from living. Wait until all their neighbours have updated.
+	for person in fatal_attempts:
+		die_from_breakthrough(person)
+	if profile_ticks:
+		clock=sample_cost("movement_and_status",clock)
+	run_practice(practice, day)
 	sect.teach(delta / DAY, hour, speaker, hero_body, town)
-	if now < next_decisions:
+	# Large steps keep one complete decision cycle per call. Flush any
+	# outstanding slots first when switching from live play to a time skip.
+	if schedule.pending():
+		var until := next_decisions - now
+		var goal := Schedule.SLOTS + 1 - ceili(until * (Schedule.SLOTS + 1) / Schedule.PERIOD)
+		if goal > schedule.slot:
+			begin_decisions()
+			while schedule.pending() and schedule.slot < goal:
+				schedule.slot += 1
+				if schedule.market and schedule.slot % 2 == 1:
+					market_stage((schedule.slot + 1) >> 1, day, hour, speaker)
+				decide_group(schedule.groups[schedule.slot - 1], day, hour, speaker, {})
+			end_decisions()
+	if not thinking:
 		return
-	next_decisions = now + 0.75
+	next_decisions = now + Schedule.PERIOD
 	begin_decisions()
 	decay_remains()
 	act_for_bands()
@@ -1584,12 +1927,58 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 	update_raid_alarms()
 	campaigns.advance(self, day, hour, speaker)
 	collect_nearby_loot(speaker)
-	if now >= next_market_check:
+	var market_due := now >= next_market_check
+	if market_due:
 		next_market_check = now + 6.0
+	if profile_ticks:
+		clock=sample_cost("practice_orders_and_campaigns",clock)
+	if market_due and not spread:
+		for stage in range(1, 6):
+			market_stage(stage, day, hour, speaker)
+	if profile_ticks:
+		clock=sample_cost("market",clock)
+	sect.plan_formation(hour, hero_body)
+	var due := schedule.due(now)
+	var immediate: Array[Resident] = []
+	if spread:
+		schedule.start(market_due)
+	var index := 0
+	for p in living:
+		Schedule.approach(p, hero_body)
+		# Fighters still scan for threats on the original clock. Unarmed
+		# civilians without rivals only need the queue and external events.
+		if p != speaker and p.shift_ends_at > now and p.path.is_empty() and (p.task == &"craft" or p.task in SHIFT_TASKS) \
+				and not p.paid_guard and not p.guard_defending and p.rival == null and p.faction.is_empty() \
+				and families.schemes.fighters.is_empty() and not ties.foes.has(p.social_id) and p.life.goods[4] <= p.hidden_fruit:
+			continue
+		if p.plan_at > 0.0 and p != speaker and Schedule.quiet(p, now) \
+				and not ties.foes.has(p.social_id) and families.schemes.fighters.is_empty() \
+				and Roster.sect_id(p.faction) < 0:
+			continue
+		if spread and p.task in [&"idle", &"sect", &"crimson", &"settlement_wait"] and not p.paid_guard \
+				and not p.guard_defending and p.rival == null and p != speaker and p.den_order < 0 \
+				and now - maxf(p.strike_at, p.hurt_at) > 3.0 and p.point.distance_squared_to(hero_body) > 18.0 * 18.0:
+			schedule.groups[index % Schedule.SLOTS].append(p)
+			index += 1
+		else:
+			immediate.append(p)
+	decide_group(immediate, day, hour, speaker, due)
+	if profile_ticks:
+		sample_cost("decisions",clock)
+	end_decisions()
+	# A conversation or fight can postpone the handover until the next decision.
+	for waiting: Resident in due:
+		if waiting.alive:
+			schedule.book(waiting)
+
+func market_stage(stage: int, day: int, hour: float, speaker: Resident) -> void:
+	if stage == 1:
+		mines.recruit(self,day,hour,speaker)
 		dispatch_envoys(day, speaker)
 		if day > 0 and hour >= 7.0 and hour < 15.0:
 			seek_star_manuals(day, hour, speaker)
 		seek_cultivation_purchases(speaker)
+	if stage == 2:
 		band_trade.recruit(self, speaker)
 		if hour >= 12.0 and town.city_areas.size() > 1:
 			seek_visitor(day, speaker)
@@ -1597,11 +1986,19 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 			for artisan in living:
 				if artisan == speaker or artisan.task not in [&"idle", &"settlement_wait", &"", &"sect"] or not artisan.path.is_empty():
 					continue
+				if artisan.pending_fruit():
+					pharmacy.offer(self,artisan)
+					continue
 				if Independent.independent(artisan) and town.building_at(artisan.point, 0.0) < 0:
 					Independent.start(self, artisan, herb_buyer_city(artisan), hour)
+	if stage == 3:
+		if now >= next_trade_search:
+			next_trade_search = now + DAY/4.0
+			Caravans.recruit(self,speaker)
 		seek_herb_sellers(speaker)
 		Gathering.recruit(self, speaker)
 		seek_trade(speaker)
+	if stage == 4:
 		for patient in living:
 			if patient != speaker and patient.task != &"merchant" and patient.medicines[0] > 0 and patient.injury().severity != Cultivation.Injury.Severity.NONE:
 				use_remedy(patient)
@@ -1609,24 +2006,46 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 				use_insight(patient, day)
 		seek_remedies(speaker)
 		seek_insight(speaker)
+	if stage == 5:
 		if day >= 1 and hour >= 6.0 and hour < 12.0:
 			issue_craft_orders(day, speaker)
 		if day >= 1 and hour >= 14 and hour < 18:
 			seek_mountain(day, speaker)
-	sect.plan_formation(hour, hero_body)
-	var due := schedule.due(now)
-	for person in living.duplicate():
+
+func decide_group(group: Array[Resident], day: int, hour: float, speaker: Resident, due: Dictionary) -> void:
+	for person in group:
 		if not person.alive:
 			continue
 		if person.mountain_id >= 0:
 			continue
 		if person.cultivation != null and person.cultivation.breaking_through():
 			continue
+		if person.pending_practice > 0.0 and (person.plan_at <= now or not Schedule.quiet(person, now)):
+			settle_practice(person)
+			if person.cultivation != null and person.cultivation.breaking_through():
+				continue
+		if border_response!=null and person.task in border_response.TASKS:
+			continue
+		if person!=speaker and not families.schemes.fighters.is_empty() and families.schemes.engage(self,person):
+			person.plan_at = 0.0
+			continue
+		if person!=speaker and ties.engage(self,person):
+			person.plan_at = 0.0
+			continue
 		if factions.engage(self, person):
+			person.plan_at = 0.0
 			continue
-		if person.task == Campaigns.TASK:
+		if person.task == Campaigns.TASK or person.task in [&"winter_road",&"winter_visit",&"winter_home"]:
 			continue
-		if person.faction == Town.CRIMSON_NAME:
+		if person.task in Mines.TASKS:
+			if person != speaker:
+				mines.work(self,person,day)
+			continue
+		if person != speaker and not schedule.plan_due(person, now, hero_body):
+			continue
+		if person != speaker and person.life.goods[4] > person.hidden_fruit and pharmacy.offer(self,person):
+			continue
+		if person.faction != Town.SECT_NAME and Roster.sect_id(person.faction) >= 0:
 			if person != speaker:
 				factions.routine(self, person, day, hour)
 			continue
@@ -1638,7 +2057,7 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 			if not due.has(person):
 				continue
 			due.erase(person)
-		if person.managed or person.task in [&"hunt", &"hunt_trade"] or person.task in TRADE_ERRANDS or person.task in Petitions.TASKS:
+		if person.managed or person.task in [&"hunt", &"hunt_trade", &"hunt_home"] or person.task in TRADE_ERRANDS or person.task in Petitions.TASKS:
 			decide(person, day, hour)
 		elif person.home_room >= 0 and person.cultivation != null and person.cultivation.rank >= 2 and person.office.is_empty() \
 			and not person.meditating and hour >= 6.0 and hour < 18.0:
@@ -1648,16 +2067,17 @@ func advance(delta: float, elapsed: float, speaker: Resident) -> void:
 				if person.room >= 0:
 					var door: Vector2 = town.buildings[person.room].foot
 					set_route(person, PackedVector2Array([door - Vector2.DOWN, door + Vector2.DOWN]))
+
+func end_decisions() -> void:
 	_deciding = false
+	_allied_cells.clear()
 	wildlife.end_hunt_queries()
 	_hunters.clear()
 	_workers.clear()
 	_seats.clear()
+	_seat_bodies.clear()
+	_seat_claims.clear()
 	_watch_positions.clear()
-	# A conversation or fight can postpone the handover until the next decision.
-	for waiting: Resident in due:
-		if waiting.alive:
-			schedule.book(waiting)
 
 func begin_decisions() -> void:
 	_deciding = true
@@ -1671,13 +2091,23 @@ func begin_decisions() -> void:
 		if p.activity == "Идёт к статуе журавля":
 			_seats.append(p)
 
+func run_practice(practice:Schedule.Practice,day:int) -> void:
+	if practice.run(threaded_npcs):
+		npc_batches += 1
+	for i in practice.pupils.size():
+		var pupil := practice.pupils[i]
+		if pupil.merits != null and pupil.office == &"disciple":
+			advance_disciple_merits(pupil, practice.durations[i] * DAY, day)
+		check_cultivation_progress(pupil, practice.ranks[i])
+
 func settle_practice(person: Resident) -> void:
 	var seconds := person.pending_practice
 	person.pending_practice = 0.0
 	if seconds <= 0.0 or person.cultivation == null or person.cultivation.breaking_through():
 		return
 	var previous_rank := person.cultivation.rank
-	person.practice(seconds / DAY, Schedule.terrain(person, town))
+	var bonus := 0.5 if person.task==&"winter_visit" else Schedule.terrain(person, town)+abodes.bonus_for(self,person)
+	person.practice(seconds / DAY, bonus)
 	if person.merits != null and person.office == &"disciple":
 		advance_disciple_merits(person, seconds, last_day)
 	check_cultivation_progress(person, previous_rank)
@@ -1685,6 +2115,8 @@ func settle_practice(person: Resident) -> void:
 func check_cultivation_progress(person: Resident, previous_rank: int) -> void:
 	var cultivation := person.cultivation
 	if cultivation.ready_for_pill():
+		if person.life.needs_pill(cultivation):
+			take_longevity(person)
 		var pill := cultivation.realm()
 		if cultivation.pills[pill] == 0 and person.breakthrough_pills[pill] > 0:
 			person.breakthrough_pills[pill] -= 1
@@ -1697,32 +2129,46 @@ func check_cultivation_progress(person: Resident, previous_rank: int) -> void:
 			person.meditating = false
 			person.moving = false
 			person.activity = "Собирает ци для прорыва" if use_pill else "Рискует прорваться без пилюли"
+			if not use_pill and person.life.desperation(last_day, cultivation) > 0.0:
+				person.activity = "Боится умереть от старости и рискует без пилюли"
+				event_recorded.emit("%s решился на прорыв без пилюли. %s · на кону %s." % [
+					person.person_name, person.life.remaining(last_day, cultivation), Resident.Life.cost_text(cultivation)])
 	if cultivation.rank > previous_rank:
+		person.plan_at = 0.0
 		news_recorded.emit("%s — новая ступень · %s." % [person.person_name, cultivation.title()], person, town.city_at(person.point))
 
 func willing_to_risk(person: Resident, at_lotus: bool) -> bool:
-	if not person.meditating or person.task in TRADE_ERRANDS or person.guard_defending or person.admission.pending():
-		return false
-	if person.cultivation.realm() >= 2:
-		return true
-	var price := Finances.reserve(person, market)
-	if price == 0 or person.silver * 2 >= price:
+	if not person.meditating or person.task in TRADE_ERRANDS or person.guard_defending or person.admission.pending() or person.rival != null:
 		return false
 	var c := person.cultivation
-	return at_lotus or (person.personality.contains("упорн") and c.traits.root_bonus(c.active_manual) > 0)
+	var advancement := Finances.cultivation_goal(person) if c.realm()<2 else -1
+	var price := market.price_at(Finances.CITY, advancement) if advancement>=0 else 0
+	var can_buy := advancement>=0 and market.can_buy(Finances.CITY, Market.CATALOG[advancement].id, person.silver)
+	return Resident.Training.risk(c,person.life,last_day,person.person_name,person.personality.contains("упорн"),
+		at_lotus,person.silver*2>=price,can_buy)
 
-func finish_resident_breakthrough(person: Resident) -> void:
+# True when the lost years used up the resident's remaining lifespan.
+func finish_resident_breakthrough(person: Resident) -> bool:
 	var cultivation := person.cultivation
 	var natural := cultivation.natural_attempt
 	var result := cultivation.finish_breakthrough(now, rng)
+	if result in [Cultivation.Transition.SUCCEEDED, Cultivation.Transition.FAILED]:
+		person.plan_at = 0.0
 	if result == Cultivation.Transition.SUCCEEDED:
+		cultivation.gear.auto_equip(cultivation)
 		combat_visual.emit(Vector2.INF, person.point, &"breakthrough_success", float(cultivation.realm()))
 		var method := " без пилюли" if natural else ""
 		news_recorded.emit("%s — прорыв%s · %s." % [person.person_name, method, cultivation.title()], person, town.city_at(person.point))
 	elif result == Cultivation.Transition.FAILED:
 		combat_visual.emit(Vector2.INF, person.point, &"breakthrough_failed", float(cultivation.realm()))
-		if natural:
-			event_recorded.emit("%s не смог прорваться без пилюли." % person.person_name)
+		var method := "без пилюли" if natural else "с пилюлей"
+		event_recorded.emit("%s не смог прорваться %s. %s" % [person.person_name, method, Resident.Life.failure_description(cultivation, natural)])
+		return natural and person.life.last_day(cultivation) <= last_day
+	return false
+
+func die_from_breakthrough(person: Resident) -> void:
+	person.cultivation.hp = 0.0
+	finish_death(person, false, "исчерпан срок жизни при прорыве", null, null, false)
 
 func advance_disciple_merits(person: Resident, delta: float, day: int) -> void:
 	var merits := person.merits
@@ -1746,14 +2192,23 @@ func available_for_sect(person: Resident) -> bool:
 		return person.path.is_empty() and now - maxf(person.hurt_at, person.strike_at) >= 2.0
 	return person.faction.is_empty() and person.task in [&"", &"idle", &"camp", &"settlement_wait"]
 
-func preferred_school(person: Resident) -> int:
-	# One choice per sect, then one of the three traditional branches.
-	if posmod(hash(person.person_name + "обитель"), 2) == 1:
-		return Cultivation.CRIMSON
-	return Cultivation.BRANCHES[posmod(hash(person.person_name + "ветвь"), Cultivation.BRANCHES.size())]
+func apply_to_preferred_school(person: Resident) -> bool:
+	var available := []
+	for side in Roster.sect_ids:
+		if not economy.books[side].closed and not person.deserted_sects.has(side):
+			available.append(side)
+	if available.is_empty():
+		return false
+	var side: int = available[posmod(hash(person.person_name + "обитель"), available.size())]
+	var options := person.admission.manuals(side)
+	return apply_to_sect(person,options[posmod(hash(person.person_name + "ветвь"), options.size())],side)
 
-func apply_to_sect(person: Resident, branch: int) -> bool:
-	if not living.has(person) or not available_for_sect(person) or not person.admission.apply(branch):
+func apply_to_sect(person: Resident, branch: int, side := -1) -> bool:
+	if side < 0:
+		side = person.admission.default_side(branch)
+	if not Roster.sect(side) or economy.books[side].closed or person.deserted_sects.has(side):
+		return false
+	if not living.has(person) or not available_for_sect(person) or not person.admission.apply(branch,side):
 		return false
 	if person.task == &"outlaw":
 		for band in bands:
@@ -1820,6 +2275,12 @@ func credit_expedition(victor: Resident.Merits, enemy: Resident) -> void:
 		if p.point.distance_to(enemy.point) <= BANDIT_SUPPORT_RADIUS:
 			p.merits.credit_defeat(enemy.faction)
 
+func on_rescue(target: Variant,attacker: Variant,point: Vector2) -> void:
+	ties.beast_rescue(self,target,attacker,point)
+
+func on_beast_slain(id: int, attacker: Variant) -> void:
+	Campaigns.Jobs.victory(self,id,attacker)
+
 func advance_orders(speaker: Resident) -> void:
 	if petitions.inbox.is_empty() and orders.postings.is_empty():
 		return
@@ -1841,13 +2302,15 @@ func advance_orders(speaker: Resident) -> void:
 					helped = true
 				p.task = &"sect_return"
 				route_to(p, Town.SECT_COURT + Vector2(4, 1), -1)
+			if helped:
+				Campaigns.Jobs.band_won(self,orders.postings[target].cities)
 			for message in orders.close(target, petitions.inbox, helped):
 				event_recorded.emit(message)
 			continue
 		if now - orders.postings[target].issued < DAY * 0.5 or orders.assignees(sect).has(target):
 			continue
 		var party := expedition_party(group, speaker)
-		if not party.is_empty():
+		if not party.is_empty() and economy.finance(Factions.BRANCHES,"band",party.size()):
 			start_expedition(group, party, false)
 
 func regroup(pupil: Resident, enemy: Resident) -> bool:
@@ -1914,6 +2377,8 @@ func act_for_order(pupil: Resident, day: int) -> void:
 					damage_person(enemy, hit, false, false, "поручение секты · " + pupil.person_name, source, book, pupil))
 
 func dispatch_envoys(day: int, speaker: Resident) -> void:
+	if economy.books[Factions.BRANCHES].closed:
+		return
 	for city in petitions.reports:
 		if not petitions.needed(city, day):
 			continue
@@ -1932,29 +2397,10 @@ func dispatch_envoys(day: int, speaker: Resident) -> void:
 			break
 
 func route_envoy(person: Resident, returning: bool) -> void:
-	var city := person.home_city
-	var fork: Vector2 = Town.SECT_PATH[0]
-	# Follow the same roads both ways, but use the correct lane at the gates.
-	var trail := PackedVector2Array()
-	if city != 0:
-		var gate := gate_toward(city, fork)
-		for point in town.road(city, 0):
-			if point.y > gate.y + GATE_PASS_DEPTH and point.y < fork.y:
-				trail.append(point)
-	trail.append_array(PackedVector2Array(Town.SECT_PATH.slice(0, -2)))
 	if returning:
-		trail.reverse()
-		route_to(person, town.portals[city], city)
-		trail.append_array(person.path)
-		set_route(person, trail)
+		route_to(person,town.portals[person.home_city],person.home_city)
 	else:
-		route_to(person, fork, -1)
-		var path := person.path.duplicate()
-		if not path.is_empty():
-			path.remove_at(path.size() - 1)
-		path.append_array(trail)
-		path.append(Town.SECT_COURT + Vector2(4, -1))
-		set_route(person, path)
+		route_to(person,Town.SECT_COURT + Vector2(4,-1),-1)
 
 func advance_envoy(person: Resident, day: int) -> void:
 	var city := person.home_city
@@ -1986,59 +2432,7 @@ func advance_envoy(person: Resident, day: int) -> void:
 		route_to(person, town.portals[city], city)
 
 func route_to_sect(person: Resident) -> void:
-	if person.admission.crimson():
-		route_to_crimson(person)
-		return
-	var fork: Vector2 = Town.SECT_PATH[0]
-	var path := PackedVector2Array()
-	if person.point.distance_to(Town.SECT_COURT) >= fork.distance_to(Town.SECT_COURT):
-		route_to(person, fork, -1)
-		path = person.path.duplicate()
-		if path.is_empty():
-			# The river bend beside the eastern forest has a blind bank.
-			# Backtrack to the forest clearing before approaching the fork.
-			var woods := Rect2(Town.FOREST_PATCHES[Watch.FORESTS[0]])
-			if woods.grow(10.0).has_point(person.point) and person.point.distance_to(woods.get_center()) > 1.0:
-				path.append(woods.get_center())
-				path.append(fork)
-		if town.city_at(person.point) == 1 and not path.is_empty():
-			path.remove_at(path.size() - 1)
-			var road := town.intercity_road.duplicate()
-			road.reverse()
-			for point in road:
-				if point.y > Town.BLACK_SOUTH_GATE.y + GATE_PASS_DEPTH and point.y < fork.y:
-					path.append(point)
-			path.append(fork)
-		path.append_array(PackedVector2Array(Town.SECT_PATH.slice(1, -2)))
-	path.append(Town.SECT_COURT + Vector2(1.7, -1.3))
-	set_route(person, path)
-
-func route_to_crimson(person: Resident) -> void:
-	var origin := town.city_at(person.point)
-	if origin == 1 or person.point.y < Town.BLACK_NORTH_GATE.y:
-		route_to(person, Town.CRIMSON_COURT, -1)
-		return
-	# Follow the northern trade road, then skirt the walls instead of walking
-	# through the city or reserving a place at its southern gate.
-	var path := PackedVector2Array()
-	var start := person.point
-	if origin >= 0:
-		path = barracks_exit(person.point, town.portals[origin])
-		start = person.point if path.is_empty() else path[-1]
-		path.append_array(local_path(origin, start, town.portals[origin]))
-		for step in merchant_route(person, origin, 1):
-			if step.y < Town.BLACK_SOUTH_GATE.y + GATE_PASS_DEPTH:
-				break
-			path.append(step)
-		start = path[-1]
-	var lane := 7.0 + posmod(person.person_name.hash(), 4)
-	var x := Town.BLACK_CITY.end.x + lane if start.x >= Town.BLACK_NORTH_GATE.x else Town.BLACK_CITY.position.x - lane
-	if start.y >= Town.BLACK_SOUTH_GATE.y:
-		path.append(Vector2(x, Town.BLACK_CITY.end.y + lane))
-	path.append(Vector2(x, Town.BLACK_CITY.position.y - lane))
-	path.append(Town.BLACK_NORTH_GATE + Vector2.UP * 16)
-	path.append(Town.CRIMSON_COURT)
-	set_route(person, path)
+	route_to(person,Roster.court(person.admission.side()) + Vector2(1.7,-1.3),-1)
 
 func advance_applicant(person: Resident, delta: float) -> void:
 	person.meditating = person.admission.at_trial(person.point) and not person.moving and person.strike_at <= now
@@ -2049,30 +2443,107 @@ func advance_applicant(person: Resident, delta: float) -> void:
 		person.path_index = 0
 		if person.admission.crimson():
 			Factions.admit(person)
-		else:
+		elif person.admission.three_branches_member():
 			sect.admit(person)
+		else:
+			var side := person.admission.side()
+			person.begin_cultivation(person.admission.branch)
+			person.cultivation.select_manual(person.admission.branch)
+			person.merits = Resident.Merits.new()
+			person.faction = StringName(Factions.NAMES[side])
+			person.tint = Roster.SECTS[side-Roster.CITY_COUNT].color
+			person.role = "Ученик секты"
+			person.office = &"disciple"
+			person.task = &"sect"
+			person.meditating = false
 		news_recorded.emit("%s — внешний ученик · %s." % [person.person_name, person.cultivation.technique_name()], person, -1)
 
+func guest_slot(origin: int) -> bool:
+	var residents := 0
+	var travelling := 0
+	for p in living:
+		if p.home_city==origin:
+			residents+=1
+			if p.task in [&"visit_white",&"visit_black",&"visit_home"]:
+				travelling+=1
+	return travelling<ceili(residents*0.1)
+
 func seek_visitor(day: int, speaker: Resident) -> void:
-	# Leave on a schedule regardless of prices, including when a carrier dies.
+	# Count the entire round trip, including the homeward leg. Each city
+	# has a different departure day. Other jobs never consume guest slots.
 	for origin in range(1, town.city_areas.size()):
-		if last_visit_days[origin] >= day:
+		if last_visit_days[origin] >= day or (day+origin)%3!=0:
+			continue
+		last_visit_days[origin]=day
+		if under_attack(origin) or not guest_slot(origin):
 			continue
 		for person in living:
 			if person == speaker or not free_for_trade(person, origin) or person.admission.pending():
 				continue
-			last_visit_days[origin] = day
-			var destination := 1 if origin == 2 and day % 2 == 0 else 0
+			var destination := 1 if origin >= 2 and day % 2 == 0 else 0
+			if under_attack(destination):
+				break
 			person.task = &"visit_white" if destination == 0 else &"visit_black"
 			person.activity = "Идёт в гости в " + Town.DESTINATIONS[destination]
 			route_between_cities(person, town.portals[destination], destination)
 			break
 
-func advance_day(day: int) -> void:
-	village.new_day(self)
-	for brewer in living:
-		if brewer.office == &"crimson_brewer":
-			Factions.brew(brewer, day, rng)
+func advance_day(day: int,sim=null) -> void:
+	last_day = maxi(last_day,day)
+	# Resolve age before jobs, wages and recruitment. The death handler removes
+	# people from living, including residents inside caves or on an expedition.
+	for person in living.duplicate():
+		person.life.today = day
+		if day < person.life.last_day(person.cultivation):
+			take_longevity(person)
+			continue
+		if person.cultivation != null and person.cultivation.breaking_through() and person.cultivation.breakthrough_finish_at < day * DAY:
+			if finish_resident_breakthrough(person):
+				die_from_breakthrough(person)
+				continue
+			if day < person.life.last_day(person.cultivation):
+				continue
+		if person.cultivation == null:
+			person.mortal_health = 0.0
+		elif abodes.awaken(all_people.find(person),person.cultivation,person.life,day):
+			event_recorded.emit("Возрождение · "+person.person_name)
+			continue
+		else:
+			person.cultivation.hp = 0.0
+		finish_death(person, false, "старость", null, null, false)
+	# Resolve life and service deadlines at midnight. The remaining city
+	# work can share the regional cursor, including during a forced flush.
+	if sim!=null and sim.regional_day!=null:
+		sim.regional_day.town_step=0
+		close_service_day(day)
+		return
+	for task in 9:
+		city_task(task,day,sim)
+	close_service_day(day)
+	resettle_waiters()
+	receive_ferry(day,sim)
+	for city in town.city_areas.size():
+		city_accounts(city,day)
+	finish_city_day(day)
+
+func city_task(task:int,day:int,sim) -> void:
+	match task:
+		0:
+			for p in living:
+				if p.cultivation != null and (Workshops.fangs(p.beast_materials)>0 or Workshops.hides(p.beast_materials)>0):
+					craft_equipment(p)
+		1:ties.daily(self,day,sim)
+		2:
+			families.daily(self,day)
+			abodes.daily(self,day)
+		3:economy.daily(self,day)
+		4:mines.auction(self,day)
+		5:smithies.daily(self)
+		6:guilds.daily(self,day)
+		7:village.new_day(self)
+		8:replace_merchants()
+
+func close_service_day(day:int) -> void:
 	var serving := hero_oath.serving()
 	hero_oath.close_day(day)
 	if hero_oath.enemy_of(factions.hero) and factions.hero >= 0:
@@ -2080,31 +2551,42 @@ func advance_day(day: int) -> void:
 	if serving and not hero_oath.serving():
 		event_recorded.emit(hero_oath.status() if hero_oath.deserted >= 0 else "Долг за мануал погашен. Ты свободен от службы.")
 	petitions.expire(day)
-	resettle_waiters()
+
+func receive_ferry(day:int,sim) -> void:
+	if sim!=null:sim.migration.gangs.crane(self,day)
 	if day >= next_ferry:
-		ferry_arrives(10)
+		var landed:=Migration.PASSENGERS
+		if sim!=null:
+			landed=sim.migration.crane_passengers(sim,day)
+		if landed>0: ferry_arrives(landed,false,landed<Migration.PASSENGERS)
+		if landed<Migration.PASSENGERS:
+			news_recorded.emit("В Белый Журавль прибыла лодка. %d из %d переселенцев решили искать дом за пределами старых городов."%[Migration.PASSENGERS-landed,Migration.PASSENGERS],null,0)
 		next_ferry += ARRIVAL_INTERVAL
-	for city in town.city_areas.size():
-		var rebuilding := recovering(city)
-		if rebuilding and office_holder(city, &"lord") == null:
-			fill_vacancy(city, &"lord")
-		if office_holder(city, &"alchemist") != null:
-			market.brew_daily(city)
-		collect_business_revenue(city)
-		pay_guards(city)
-		if office_holder(city, &"lord") != null:
-			recall_city_guards(city)
-			fill_vacancy(city, &"alchemist")
-			fill_vacancy(city, &"tavern")
-			if city > 0 or trading_post_keeper(city) == null:
-				fill_vacancy(city, &"trader")
-			fill_portal_vacancies(city, day)
-			if rebuilding:
-				for person in living:
-					if guard_count(city) >= MIN_CITY_WATCH:
-						break
-					if available_for_office(person, city):
-						recruit_guard_for_recovery(person, city)
+
+func city_accounts(city:int,day:int) -> void:
+	var rebuilding := recovering(city)
+	if office_holder(city, &"lord") == null and (rebuilding or lord_died_of_age(city)):
+		fill_vacancy(city, &"lord")
+	if office_holder(city, &"alchemist") != null:
+		market.brew_daily(city)
+	collect_business_revenue(city)
+	pay_guards(city)
+	if office_holder(city, &"lord") != null:
+		recall_city_guards(city)
+		fill_vacancy(city, &"alchemist")
+		fill_vacancy(city, &"smith")
+		fill_vacancy(city, &"tavern")
+		if city > 0 or trading_post_keeper(city) == null:
+			fill_vacancy(city, &"trader")
+		fill_portal_vacancies(city, day)
+		if rebuilding:
+			for person in living:
+				if guard_count(city) >= MIN_CITY_WATCH:
+					break
+				if available_for_office(person, city):
+					recruit_guard_for_recovery(person, city)
+
+func finish_city_day(day:int) -> void:
 	for person in living:
 		person.daily_needs = 0
 		if person.oath.deserted >= 0:
@@ -2119,9 +2601,10 @@ func advance_day(day: int) -> void:
 		var candidates := living.filter(available_for_sect)
 		if not candidates.is_empty():
 			var applicant: Resident = candidates[rng.randi_range(0, candidates.size() - 1)]
-			apply_to_sect(applicant, preferred_school(applicant))
+			apply_to_preferred_school(applicant)
 
 func decay_remains() -> void:
+	bodies.expire(last_day)
 	for index in range(remains.size() - 1, -1, -1):
 		var record := remains[index]
 		if not record.bag and now >= record.decays_at:
@@ -2129,6 +2612,15 @@ func decay_remains() -> void:
 				record.bag = true
 			else:
 				remains.remove_at(index)
+
+func lord_died_of_age(city: int) -> bool:
+	# A city without a free successor retries on later days, including after loading.
+	var latest: Resident
+	for person in all_people:
+		if person.home_city == city and person.office == &"lord" and not person.alive:
+			if latest == null or person.life.death_day > latest.life.death_day:
+				latest = person
+	return latest != null and latest.life.death_day >= latest.life.last_day(latest.cultivation)
 
 func available_for_office(person: Resident, city: int) -> bool:
 	if person.oath.enemy_of(city):
@@ -2152,31 +2644,77 @@ func fill_portal_vacancies(city: int, day: int) -> void:
 			news_recorded.emit("%s · %s заступает на службу у портала." % [Town.CITY_NAMES[city], person.person_name], person, city)
 			break
 
+func office_candidate(city: int,office: StringName) -> Resident:
+	if office==&"lord" and not families.clans.is_empty():
+		var poll:=families.politics.ballot(self,city)
+		if not poll.winner.is_empty():
+			return poll.winner.person
+	var chosen: Resident
+	var best:=-INF
+	for person in living:
+		if available_for_office(person,city):
+			var weight:=ties.goals.influence(person,last_day)
+			if weight>best:
+				chosen=person
+				best=weight
+	return chosen
+
+func replace_city_lord(city: int,lord: Resident,next: Resident) -> bool:
+	if office_holder(city,&"lord")!=lord or not available_for_office(next,city):
+		return false
+	if lord.on_trip or lord.mountain_id>=0 or lord.rival!=null or lord.task not in [&"",&"idle"] \
+			or town.city_at(lord.point)!=city or (lord.cultivation!=null and lord.cultivation.breaking_through()):
+		return false
+	var previous:=lord.point
+	lord.office=&""
+	lord.faction=&""
+	lord.role="Горожанин"
+	lord.home_room=-1
+	lord.room=-1
+	lord.point=town.buildings[LORD_HOUSES[city]].foot+Vector2.DOWN*2
+	lord.practice_hours=Vector2.ZERO
+	lord.meditating=false
+	lord.managed=true
+	lord.task=&"idle"
+	lord.activity="Передал власть совету"
+	lord.route.clear()
+	lord.path.clear()
+	lord.path_index=0
+	lord.next_stop=0
+	lord.last_income_at=now
+	update_body_cell(lord,previous)
+	install_officer(city,&"lord",next)
+	return true
+
 func fill_vacancy(city: int, office: StringName) -> void:
 	if office_holder(city, office) != null:
 		return
-	for person in living:
-		if not available_for_office(person, city):
-			continue
-		var id: int = ALCHEMISTS[city] if office == &"alchemist" else SHIFT_BUILDINGS[city][0]
-		if office == &"trader":
-			id = SHIFT_BUILDINGS[city][1]
-		elif office == &"lord":
-			id = LORD_HOUSES[city]
-			person.practice_hours = Resident.LORD_PRACTICE_HOURS
-		person.point = office_position(id)
-		person.home_room = id
-		person.room = id
-		person.path.clear()
-		person.path_index = 0
-		person.task = &""
-		person.route.clear()
-		person.managed = false
-		person.meditating = false
-		assign_office(person, office, city)
-		person.activity = "Восстанавливает управление городом" if office == &"lord" else "Утверждён лордом"
-		news_recorded.emit("%s · %s занимает должность «%s»." % [Town.CITY_NAMES[city], person.person_name, person.role], person, city)
+	var person:=office_candidate(city,office)
+	if person==null:
 		return
+	install_officer(city,office,person)
+
+func install_officer(city: int,office: StringName,person: Resident) -> void:
+	var id: int = ALCHEMISTS[city] if office == &"alchemist" else SHIFT_BUILDINGS[city][0]
+	if office in [&"trader",&"smith"]:
+		id = SHIFT_BUILDINGS[city][1]
+	elif office == &"lord":
+		id = LORD_HOUSES[city]
+		person.practice_hours = Resident.LORD_PRACTICE_HOURS
+	var previous := person.point
+	person.point = office_position(id)
+	person.home_room = id
+	person.room = id
+	person.path.clear()
+	person.path_index = 0
+	person.task = &""
+	person.route.clear()
+	person.managed = false
+	person.meditating = false
+	assign_office(person, office, city)
+	update_body_cell(person,previous)
+	person.activity = "Восстанавливает управление городом" if office == &"lord" else "Утверждён лордом"
+	news_recorded.emit("%s · %s занимает должность «%s»." % [Town.CITY_NAMES[city], person.person_name, person.role], person, city)
 
 func seek_core_manual(person: Resident) -> bool:
 	var c := person.cultivation
@@ -2186,7 +2724,7 @@ func seek_core_manual(person: Resident) -> bool:
 		return false
 	var city := person.home_city
 	var lord := office_holder(city, &"lord")
-	if lord != null and (lord.mountain_id >= 0 or lord.task in FURNACE_TRIP):
+	if lord != null and (lord.mountain_id >= 0 or lord.task in LORD_SHOP_TRIPS):
 		return false
 	var terms := Contract.offer(lord)
 	var route := hash(person.person_name) % 3
@@ -2198,7 +2736,7 @@ func seek_core_manual(person: Resident) -> bool:
 					if person.mountain_id >= 0:
 						return true
 		if route == 1 or terms.is_empty() or person.oath.deserted >= 0:
-			return apply_to_sect(person, preferred_school(person))
+			return apply_to_preferred_school(person)
 	if terms.is_empty() or person.oath.city >= 0:
 		return false
 	person.task = &"lord_copy"
@@ -2213,7 +2751,7 @@ func seek_core_manual(person: Resident) -> bool:
 func visit_lord(person: Resident) -> void:
 	var city := person.home_city
 	var lord := office_holder(city, &"lord")
-	if lord != null and (lord.mountain_id >= 0 or lord.task in FURNACE_TRIP):
+	if lord != null and (lord.mountain_id >= 0 or lord.task in LORD_SHOP_TRIPS):
 		end_trade_errand(person)
 		return
 	var terms := Contract.offer(lord)
@@ -2346,13 +2884,13 @@ func can_pay_portal(person: Resident, fare: int) -> bool:
 		&"merchant":
 			# Keep freight and hired pairs on the road. An empty carrier can
 			# shorten the return trip while keeping capital for two loads.
-			if escorts.has(person) or person.merchant_destination != 0 or person.medicines[0] > 0:
+			if person.industry_trip or person.freight_cart or Freight.cargo(person) > 0 or escorts.has(person) or person.merchant_destination != 0 or person.medicines[0] > 0:
 				return false
 			reserve = 2 * Market.FREIGHT_BATCH * market.price_at(0, Market.Item.MEDICINE_FIRST) + MERCHANT_ENTRY_DUTY
 		&"arrival":
 			if person.migration_day < 0:
 				return false
-		&"furnace_shop", &"furnace_home", &"visit_home", &"guard_return", &"goal_return", &"hunt_trade", &"escort_return":
+		&"furnace_shop", &"furnace_home", &"visit_home", &"guard_return", &"goal_return", &"hunt_trade", &"hunt_home", &"escort_return":
 			pass
 		_:
 			return false
@@ -2370,7 +2908,7 @@ func try_portal_trip(person: Resident, origin: int) -> bool:
 		return false
 	var fee := portals.fare(origin, destination)
 	if not can_pay_portal(person, fee):
-		return false
+		return transport.try_depart(self,person,origin,destination)
 	var landing := Vector2.INF
 	for dx in [0.0, -1.6, 1.6, -3.2, 3.2]:
 		var spot := town.portals[destination] + Vector2(dx, 4)
@@ -2392,8 +2930,76 @@ func try_portal_trip(person: Resident, origin: int) -> bool:
 	event_recorded.emit("%s · портал · %s → %s · −%d серебра." % [person.person_name, Town.DESTINATIONS[origin], Town.DESTINATIONS[destination], fee])
 	return true
 
+static func sect_destination(person: Resident) -> Vector2:
+	var side := Roster.sect_id(person.faction)
+	if side >= 0:
+		return Roster.court(side)
+	return Roster.court(person.admission.side())
+
+func travel_speed(person: Resident) -> float:
+	var normal := person.walking_speed()
+	if person.guard_defending or person.rival != null or person.room >= 0 or town.city_at(person.point) >= 0 \
+			or person.strike_at + 3.0 > now or person.hurt_at + 3.0 > now or person.task in [&"hunt",&"raid",&"duel"]:
+		return normal
+	if person.task == &"escort":
+		var client: Resident = escorts.find_key(person)
+		if client != null and (client.horse or client.freight_cart):
+			person.travel_mode = Transport.Mode.HORSE
+			return Transport.HORSE_SPEED
+	if person.freight_cart:
+		person.travel_mode = Transport.Mode.FREIGHT
+		return Transport.WAGON_SPEED
+	if person.point.distance_squared_to(person.path[-1]) < 40.0 * 40.0:
+		return normal
+	if Transport.npc_can_fly(self,person):
+		var c := person.cultivation
+		person.travel_mode = Transport.Mode.FLIGHT
+		return Transport.flight_speed(c)
+	# The city and sect lend mounts for long-range relief missions.
+	if person.horse or person.task in [BorderResponse.ENVOY,BorderResponse.SWEEP,BorderResponse.BACK]:
+		person.travel_mode = Transport.Mode.HORSE
+		return Transport.HORSE_SPEED
+	return normal
+
 func move_person(person: Resident, delta: float) -> void:
+	# Resolve both riders before wildlife chooses targets, even on a five-second
+	# simulation tick. The guard follows the merchant through each bend.
+	var guard: Resident = escorts.get(person) if person.horse or person.freight_cart else null
+	if guard != null and not person.path.is_empty() and not guard.guard_defending and guard.rival == null \
+			and guard.strike_at + 3.0 <= now and guard.hurt_at + 3.0 <= now and town.city_at(person.point) < 0 \
+			and guard.point.distance_to(person.point) <= 4.0:
+		while delta > 0.0:
+			var step := minf(0.4,delta)
+			move_solo(person,step)
+			delta -= step
+			if not person.moving:
+				break
+			var distance := guard.point.distance_to(person.point)
+			if distance > 1.5:
+				var previous := guard.point
+				var length := minf(distance - 1.5,step * Transport.HORSE_SPEED)
+				var target := previous.move_toward(person.point,length)
+				if town.ridge_crossed(previous,target,Town.RIDGE_ROUTE_MARGIN):
+					break
+				guard.walk_toward(gate_step(guard,target,length),step,Transport.HORSE_SPEED)
+				update_body_cell(guard,previous)
+				guard.path.clear()
+				guard.path_index = 0
+				guard.travel_mode = Transport.Mode.HORSE if person.travel_mode == Transport.Mode.FREIGHT else person.travel_mode
+			if person.path.is_empty() or town.city_at(person.point) >= 0:
+				break
+		return
+	move_solo(person,delta)
+
+func move_solo(person: Resident, delta: float) -> void:
+	if transport.tickets.has(person):
+		return
+	person.travel_mode = Transport.Mode.FOOT
 	person.moving = false
+	if person.task == Campaigns.TASK:
+		var guard := campaigns.escort(self,person)
+		if guard != null and person.point.distance_to(guard.point) > 4.0 and now < campaigns.duty[person].until + DAY:
+			return
 	if escorts.has(person) and person.point.distance_to(escorts[person].point) > 4.0:
 		return
 	if person.task == &"merchant" and person.pause > 0.0:
@@ -2414,7 +3020,7 @@ func move_person(person: Resident, delta: float) -> void:
 	var base_speed := 0.0
 	if person.path_index < person.path.size():
 		gathering.detour(self, person)
-		base_speed = person.walking_speed() * (GUARD_RESPONSE_SPEED if person.guard_defending else 1.0)
+		base_speed = travel_speed(person) * (GUARD_RESPONSE_SPEED if person.guard_defending else 1.0)
 	while delta > 0.0 and person.path_index < person.path.size():
 		var target := person.path[person.path_index]
 		var clearing := person.task == &"forest_exile" and person.path_index + 1 < person.path.size()
@@ -2451,10 +3057,15 @@ func move_person(person: Resident, delta: float) -> void:
 		var needed := person.point.distance_to(target) / speed
 		if needed > 0.0:
 			var duration := minf(delta, needed)
+			if person.travel_mode == Transport.Mode.FLIGHT:
+				var c := person.cultivation
+				duration = minf(duration,maxf(0.0,c.qi - c.max_qi() * 0.25) / Transport.QI_PER_METRE / speed)
+				if duration <= 0.0:
+					break
 			# Long simulation ticks cannot safely take a five-metre stride
 			# through a moving queue or a crowd around the trial mosaic.
 			var crowded := person.task in [&"forest_exile", &"band_seek"] or (person.task == &"arrival" and gate.is_finite() and not person.leaving_south_gate) \
-				or (person.task in [&"sect_trial", &"sect", &"crimson", Campaigns.TASK] and person.point.distance_squared_to(Town.CRIMSON_COURT if person.faction == Town.CRIMSON_NAME or person.admission.crimson() else Town.SECT_COURT) <= 24.0 * 24.0)
+				or (person.task in [&"sect_trial", &"sect", &"crimson", Campaigns.TASK] and person.point.distance_squared_to(sect_destination(person)) <= 24.0 * 24.0)
 			if crowded:
 				duration = minf(duration, 0.6)
 			var step := route_step(person, target, duration * speed, duration if crowded else delta)
@@ -2472,7 +3083,10 @@ func move_person(person: Resident, delta: float) -> void:
 					step = gate_step(person, target, duration * speed)
 			if step == person.point:
 				break
+			var before := person.point
 			person.walk_toward(step, delta, speed)
+			if person.travel_mode == Transport.Mode.FLIGHT:
+				person.cultivation.qi = maxf(0.0,person.cultivation.qi - before.distance_to(person.point) * Transport.QI_PER_METRE)
 			if crowded and duration < needed and delta > duration:
 				delta -= duration
 				continue
@@ -2485,6 +3099,7 @@ func move_person(person: Resident, delta: float) -> void:
 		person.path_index += 1
 		delta -= needed
 	if person.path_index >= person.path.size():
+		person.travel_mode = Transport.Mode.FOOT
 		person.path.clear()
 		person.path_index = 0
 		person.leaving_south_gate = false
@@ -2497,6 +3112,13 @@ func move_person(person: Resident, delta: float) -> void:
 func can_pass_occupied_waypoint(person: Resident, waypoint: Vector2) -> bool:
 	if person.path_index + 1 >= person.path.size():
 		return false
+	# Rural junctions serve as turn markers. Patrols can be standing on the
+	# exact vertex. Only pass it if the next road leg is still traversable.
+	if person.point.distance_squared_to(waypoint) < 12.0*12.0 and Town.network.ids.has(waypoint):
+		var next := person.path[person.path_index+1]
+		if Town.network.ids.has(next) and town.city_at(person.point) < 0 and town.city_at(waypoint) < 0 \
+				and not town.route_crossed(person.point,next) and local_segment_clear(person.point,person.point.move_toward(next,12.0)):
+			return true
 	# The fork is a direction marker, not a destination. A large group can
 	# turn together from either side of the road if the next leg is open.
 	if person.task == &"sect_trial" and waypoint in Town.SECT_PATH and person.point.distance_squared_to(waypoint) < 12.0 * 12.0:
@@ -2504,7 +3126,7 @@ func can_pass_occupied_waypoint(person: Resident, waypoint: Vector2) -> bool:
 	if person.task == &"forest_exile" and person.point.distance_squared_to(waypoint) < 1.5 * 1.5:
 		return local_segment_clear(person.point, person.path[person.path_index + 1])
 	var gate := nearby_gate(person.point) if person.task == &"camp" or person.mountain_id >= 0 else Vector2.INF
-	var yielding := is_black_crane_traveler(person) or gate == Town.NORTH_GATE or gate == Town.BLACK_SOUTH_GATE or gate in town.gates[2]
+	var yielding := is_black_crane_traveler(person) or gate == Town.NORTH_GATE or gate == Town.BLACK_SOUTH_GATE or (person.market_city >= 2 and gate in town.gates[person.market_city])
 	var reach := 2.3 if yielding else 1.0
 	if person.point.distance_squared_to(waypoint) > reach * reach:
 		return false
@@ -2549,8 +3171,8 @@ func reached_arrival_area(person: Resident, target: Vector2) -> bool:
 		return false
 	# Jade's roads converge on one portal. A settler already in the square
 	# need not squeeze through its occupied center to register.
-	if person.market_city == 2 and person.point.distance_squared_to(town.portals[2]) <= 8.0 * 8.0:
-		return town.city_at(person.point) == 2
+	if person.market_city >= 2 and person.point.distance_squared_to(town.portals[person.market_city]) <= 8.0 * 8.0:
+		return town.city_at(person.point) == person.market_city
 	if person.path_index != person.path.size() - 1:
 		return false
 	if person.market_city == 1 and not person.leaving_south_gate:
@@ -2596,7 +3218,7 @@ func reached_work_area(person: Resident, target: Vector2) -> bool:
 			and town.city_at(person.point) == person.home_city
 	if person.task in SHOP_TRIPS:
 		return person.point.distance_squared_to(person.path[-1]) <= SHOP_COUNTER_REACH * SHOP_COUNTER_REACH \
-			and town.city_at(person.point) == Market.FOUNDATION_PILL_CITY
+			and town.city_at(person.point) == town.city_at(person.path[-1])
 	if person.path_index != person.path.size() - 1:
 		return false
 	var distance := person.point.distance_squared_to(target)
@@ -2726,6 +3348,8 @@ func sync_bodies() -> void:
 			_wildlife_cells.clear()
 
 func remove_body(person: Resident) -> void:
+	if _deciding:
+		_seat_bodies.clear()
 	if not person.indexed_point.is_finite():
 		return
 	var cell := body_cell(person.indexed_point)
@@ -2753,6 +3377,8 @@ static func body_cell(point: Vector2) -> Vector2i:
 	return Vector2i((point / BODY_CELL_SIZE).floor())
 
 func index_body(person: Resident) -> void:
+	if _deciding:
+		_seat_bodies.clear()
 	person.indexed_point = person.point
 	var cell := body_cell(person.point)
 	if not body_cells.has(cell):
@@ -2760,6 +3386,8 @@ func index_body(person: Resident) -> void:
 	body_cells[cell].append(person)
 
 func update_body_cell(person: Resident, previous: Vector2) -> void:
+	if _deciding:
+		_seat_bodies.clear()
 	if previous == person.point:
 		return
 	# A defensive teleport can happen between two searches in one wildlife step.
@@ -2783,7 +3411,8 @@ func carry_news(person: Resident, previous: Vector2) -> void:
 	if origin >= 0 and city != origin:
 		id = all_people.find(person)
 		if id >= 0:
-			var beds := 0 if under_attack(origin) else maxi(0, CAPACITIES[origin] - population(origin))
+			var beds := 0 if under_attack(origin) else maxi(0, capacity[origin] - population(origin))
+			expeditions.patrols.depart(person,origin)
 			news.depart(id, origin, now, since, local_quote(origin), beds)
 	if origin < 0 or city < 0:
 		for route in attack_sites:
@@ -2795,7 +3424,8 @@ func carry_news(person: Resident, previous: Vector2) -> void:
 			if news.carried.has(id):
 				news.carried[id].warning[route] = site.until
 	if city >= 0 and city != origin:
-		news.arrive(all_people.find(person), city, since)
+		expeditions.patrols.arrive(self,person,city)
+		news.arrive(all_people.find(person), city, since, now)
 
 func nearby_bodies(center: Vector2, reach: Vector2, ignore: Resident = null) -> Array[Resident]:
 	var first := body_cell(center - reach)
@@ -2830,14 +3460,14 @@ func gate_step(person: Resident, target: Vector2, distance: float) -> Vector2:
 	var leaving := person.task == &"forest_exile"
 	var clearance := GATE_CLEARANCE if at_gate else BODY_CLEARANCE
 	var neighbors := nearby_bodies(origin, clearance + Vector2.ONE * distance, person)
-	if pedestrian_step_is_clear(origin, direct, neighbors, clearance, at_gate, leaving):
+	if (person.mountain_id<0 or not town.ridge_crossed(origin,direct,Town.RIDGE_ROUTE_MARGIN)) and pedestrian_step_is_clear(origin, direct, neighbors, clearance, at_gate, leaving):
 		return direct
 	if origin.distance_squared_to(target) < 0.10 * 0.10:
 		return origin
 	var stride := direct - origin
 	for angle in [0.57, -0.57, 1.11, -1.11, 1.52, -1.52]:
 		var candidate := origin + stride.rotated(angle)
-		if pedestrian_step_is_clear(origin, candidate, neighbors, clearance, at_gate, leaving):
+		if (person.mountain_id<0 or not town.ridge_crossed(origin,candidate,Town.RIDGE_ROUTE_MARGIN)) and pedestrian_step_is_clear(origin, candidate, neighbors, clearance, at_gate, leaving):
 			return candidate
 	return origin
 
@@ -2935,7 +3565,7 @@ func pedestrian_step_is_clear(from: Vector2, to: Vector2, neighbors: Array[Resid
 		var gate := nearby_gate(from)
 		if not gate.is_finite() or (to.y - from.y) * (from.y - gate.y) <= 0.0:
 			return false
-	if not at_gate and (Town.CITY.has_point(to) or Town.BLACK_CITY.has_point(to) or Town.JADE_CITY.has_point(to)):
+	if not at_gate and town.in_city_bounds(to):
 		var building := town.building_at(to, 0.20)
 		if building >= 0:
 			var room := interiors[building]
@@ -2954,6 +3584,8 @@ static func gate_clearance_squared(a: Vector2, b: Vector2) -> float:
 	return ((a - b) / GATE_CLEARANCE).length_squared()
 
 func decide(person: Resident, day: int, hour: float) -> void:
+	if transport.tickets.has(person):
+		return
 	if person.task in Village.TASKS:
 		village.decide(self, person, day, hour)
 		return
@@ -2973,8 +3605,8 @@ func decide(person: Resident, day: int, hour: float) -> void:
 		advance_envoy(person, day)
 		return
 	if person.task in TRADE_ERRANDS:
-		if person.task in FURNACE_TRIP:
-			advance_furnace_trip(person)
+		if person.task in LORD_SHOP_TRIPS:
+			advance_lord_purchase(person)
 		elif person.task in SHOP_TRIPS:
 			visit_goal_shop(person)
 		elif person.task in SHOP_RETURNS:
@@ -3021,7 +3653,7 @@ func decide(person: Resident, day: int, hour: float) -> void:
 	if person.task == &"hunt":
 		work_hunt(person, day)
 		return
-	if person.task == &"hunt_trade" and repel_hunt_pursuer(person, day):
+	if person.task in [&"hunt_trade",&"hunt_home"] and repel_hunt_pursuer(person, day):
 		return
 	if person.paid_guard and not person.guard_defending and person.task in [&"gather", &"deliver"]:
 		var slot := daily_watch_slot(person)
@@ -3069,7 +3701,7 @@ func decide(person: Resident, day: int, hour: float) -> void:
 		&"gather", &"deliver":
 			work_herb_job(person, day)
 			return
-		&"hunt_trade":
+		&"hunt_trade", &"hunt_home":
 			deliver_hunt_goods(person)
 			return
 		&"forest_exile":
@@ -3089,7 +3721,7 @@ func decide(person: Resident, day: int, hour: float) -> void:
 	if person.home_city < 0:
 		join_band(person)
 		return
-	if person.office in [&"alchemist", &"tavern", &"lord", &"trader"]:
+	if person.office in [&"alchemist", &"smith", &"tavern", &"lord", &"trader"]:
 		return
 	var city := person.home_city
 	var vendor := office_holder(city, &"alchemist")
@@ -3119,6 +3751,9 @@ func decide(person: Resident, day: int, hour: float) -> void:
 		cultivate_in_town(person, city)
 		return
 	if recruit_guard(person, city, hour):
+		return
+	if ties.goals.pursuing(person, ties.goals.STUDY) and person.cultivation!=null and now-person.last_income_at<DAY and hour<12:
+		cultivate_in_town(person,city)
 		return
 	if start_herb_job(person, city):
 		return
@@ -3201,7 +3836,7 @@ func issue_craft_orders(day: int, speaker: Resident) -> void:
 		workers.sort_custom(func(a: Resident, b: Resident) -> bool:
 			return a.silver < b.silver if a.silver != b.silver else a.last_income_at < b.last_income_at)
 		# Piecework is done locally. No queue at the trade counter.
-		var quota := floori(CAPACITIES[city] / 3.0)
+		var quota := floori(capacity[city] / 3.0)
 		for i in mini(quota, workers.size()):
 			var worker := workers[i]
 			worker.task = &"craft"
@@ -3226,6 +3861,7 @@ func finish_craft_order(worker: Resident) -> void:
 	worker.last_income_at = now
 	worker.daily_needs |= Resident.MEAL
 	worker.activity = "Сдал заказ на вывоз · +%d серебра" % CRAFT_WAGE
+	specialties.finish_order(self,worker)
 
 func collect_business_revenue(city: int) -> void:
 	var before := shop_tax_total[city]
@@ -3251,7 +3887,7 @@ func collect_business_revenue(city: int) -> void:
 		event_recorded.emit("%s · налог с таверны и торгового поста +%d серебра. Казна %d." % [Town.CITY_NAMES[city], tax, treasuries[city]])
 
 func business_cash(city: int) -> PackedInt32Array:
-	return [white_business_cash, black_business_cash, jade_business_cash][city]
+	return businesses[city]
 
 func business_keeper(city: int, index: int) -> Resident:
 	return trading_post_keeper(0) if city == 0 and index == 1 else office_holder(city, SHIFT_OFFICES[index])
@@ -3271,7 +3907,8 @@ func start_business_shift(person: Resident, city: int) -> bool:
 		for worker in (_workers if _deciding else living):
 			if worker.alive and worker.home_city == city and worker.task == SHIFT_TASKS[index]:
 				reserved.append(worker.point if worker.path.is_empty() else worker.path[-1])
-		if reserved.size() >= SHIFT_SLOTS[index] or cash[index] < (reserved.size() + 1) * wage:
+		var reserve := 3*Specialties.IMPORT_COST if index == 1 and Specialties.product(city) >= 0 else 0
+		if reserved.size() >= SHIFT_SLOTS[index] or cash[index] < reserve + (reserved.size() + 1) * wage:
 			continue
 		var door: Vector2 = town.buildings[SHIFT_BUILDINGS[city][index]].foot
 		for slot in SHIFT_SLOTS[index]:
@@ -3310,6 +3947,8 @@ func work_business_shift(person: Resident, index: int) -> void:
 		var cash := business_cash(city)
 		if cash[index] >= wage:
 			cash[index] -= wage
+			if index == 1:
+				specialties.produce(self,city)
 			person.silver += wage
 			person.last_income_at = now
 			person.daily_needs |= Resident.MEAL
@@ -3449,6 +4088,11 @@ func finish_hunt(person: Resident) -> void:
 	person.path_index = 0
 	person.hunt_target = -1
 	person.hunt_until = now + DAY
+	if campaigns.duty.has(person) and campaigns.duty[person].kind in ["core_hunt","forge_hunt"]:
+		var g := campaigns.duty[person]
+		g.success = person.beast_materials[BeastLoot.Item.CORE] > 0 if g.kind == "core_hunt" else (Workshops.fangs(person.beast_materials) + Workshops.hides(person.beast_materials) > 0)
+		campaigns.recall(self,g,"return")
+		return
 	person.task = &"hunt_trade"
 	person.activity = "Возвращается с охоты"
 
@@ -3465,22 +4109,97 @@ func preferred_trading_post(person: Resident) -> Resident:
 			keeper = trading_post_keeper(city)
 	return keeper
 
+func craft_equipment(p: Resident) -> bool:
+	var c := p.cultivation
+	if c == null or p.task in [&"merchant",&"campaign",&"brew_shop",&"brew_pick"] or p.contract_city >= 0 or p.rival != null:
+		return false
+	for id in range(c.realm(),-1,-1):
+		if c.gear.owned[id] > 0:
+			break
+		if prepare_forge(p,id):
+			return attempt_forge(p,id)
+	for id in Workshops.special_items(region_at(p.point)):
+		if c.gear.owned[id] == 0 and prepare_forge(p,id):
+			return attempt_forge(p,id)
+	return false
+
+func prepare_forge(p: Resident,id: int) -> bool:
+	if not Workshops.ready_except_ore(region_at(p.point),p.cultivation,p.beast_materials,id):
+		return false
+	var kind: int = Cultivation.Equipment.STAGE[id]
+	var missing: int = Workshops.ORE[id]-p.ore[kind]
+	if missing <= 0:
+		return true
+	var side := Mines.home(p)
+	if side < 0 or mines.stock[side][kind] < missing:
+		return false
+	var wallet := p.silver
+	if side < Roster.CITY_COUNT:
+		if town.city_at(p.point) != side or trading_post_keeper(side) == null:
+			return false
+	else:
+		if p.merits == null or economy.books[side].closed or p.point.distance_to(Roster.court(side)) > 25.0:
+			return false
+		wallet = p.merits.balance
+	if wallet < missing*mines.ask(side,kind):
+		return false
+	for i in missing:
+		wallet -= mines.buy(side,kind,p.ore,wallet)
+	if side < Roster.CITY_COUNT:
+		p.silver = wallet
+	else:
+		p.merits.balance = wallet
+	event_recorded.emit("%s берёт со склада для ковки · %s ×%d." % [p.person_name,Mines.NAMES[kind],missing])
+	return true
+
+func attempt_forge(p: Resident,id: int) -> bool:
+	var name: String = Cultivation.Equipment.NAMES[id]
+	if not Workshops.forge(region_at(p.point),p.cultivation,p.beast_materials,id,rng,p.ore):
+		event_recorded.emit("%s · неудачная ковка «%s»." % [p.person_name,name])
+		return false
+	p.cultivation.gear.auto_equip(p.cultivation)
+	event_recorded.emit("%s создаёт «%s»." % [p.person_name,name])
+	return true
+
+func buy_hunter_manual(p: Resident,keeper: Resident) -> void:
+	var c := p.cultivation
+	if c == null or c.manual_levels[Cultivation.HEAVENLY_FORGE] > 0 or p == keeper:
+		return
+	var book := Cultivation.HEAVENLY_FORGE if c.realm() >= Cultivation.CORE_REALM else Cultivation.FORGING
+	var price: int = Cultivation.FORGE_PRICES[book]
+	if c.manual_levels[book] > 0 or p.scrolls[book] > 0 or p.silver < price + 500:
+		return
+	p.silver -= price
+	keeper.silver += price
+	p.begin_cultivation(book)
+	if not Sect.belongs(p) and Cultivation.MANUALS[c.active_manual].ceiling <= Cultivation.MANUALS[book].ceiling:
+		c.select_manual(book)
+	event_recorded.emit("%s покупает «%s» за %d серебра." % [p.person_name,Cultivation.MANUALS[book].name,price])
+
 func deliver_hunt_goods(person: Resident) -> void:
+	if person.task != &"hunt_home":
+		craft_equipment(person)
 	var keeper := preferred_trading_post(person)
 	var has_trophies := Market.HUNT_PRICES.keys().any(func(item: int) -> bool: return person.beast_materials[item] > 0)
-	if keeper != null and has_trophies:
+	if person.task != &"hunt_home" and keeper != null and has_trophies:
 		person.activity = "Несёт шкуры и клыки на торговый пост"
 		var counter := keeper.point + Vector2.DOWN * 3.0
 		if person.point.distance_to(counter) > 2.5:
 			route_between_cities(person, counter, keeper.home_city)
 			return
+		var keep := smithies.shop(self,keeper.home_city,person)
+		var extra := Smithies.surplus(person.beast_materials,keep)
+		person.task = &"hunt_home"
 		var payout := 0
 		for item in Market.HUNT_PRICES:
-			payout += Market.sell_hunt_material(person.beast_materials, item, person.beast_materials[item])
+			smithies.offer_trophy(keeper.home_city,item,extra[item])
+			payout += Market.sell_hunt_material(person.beast_materials, item, extra[item])
 		person.silver += payout
 		person.last_income_at = now
 		person.daily_needs |= Resident.SUPPLIES
-		event_recorded.emit("%s — продал шкуры и клыки за %d серебра." % [person.person_name, payout])
+		buy_hunter_manual(person,keeper)
+		if payout > 0:
+			event_recorded.emit("%s — продал шкуры и клыки за %d серебра." % [person.person_name, payout])
 		return
 	var alchemist := office_holder(Market.CORE_PILL_CITY, &"alchemist")
 	var cores := person.beast_materials[BeastLoot.Item.CORE]
@@ -3546,7 +4265,9 @@ func guard_count(city: int) -> int:
 func update_raid_alarms() -> void:
 	for city in raid_alarm_gates.size():
 		var gate_index := -1
-		var raid_active := false
+		var raid_active := city==0 and border_response!=null and border_response.city_alert>now
+		if raid_active:
+			gate_index=town.gates[city].find(Town.NORTH_GATE)
 		for band in bands:
 			if band.raid_city != city:
 				continue
@@ -3583,7 +4304,7 @@ func defend_gate(person: Resident) -> bool:
 	var gate := town.gates[city][alarm_index] if alarm else gate_toward(city, person.point)
 	var target: Resident
 	if alarm or person.point.distance_to(gate) <= GUARD_WATCH_RADIUS:
-		target = closest_person(person.point, GUARD_WATCH_RADIUS * 1.5, func(candidate: Resident) -> bool:
+		target = closest_wildlife_person(person.point, GUARD_WATCH_RADIUS * 1.5, func(candidate: Resident) -> bool:
 			if candidate.oath.enemy_of(city) and town.city_at(candidate.point) == city:
 				return true
 			if candidate.role != "Бандит" and not candidate.oath.enemy_of(city):
@@ -3684,9 +4405,20 @@ func use_owned_manual(person: Resident) -> void:
 	c.select_manual(manual)
 	event_recorded.emit("%s продолжает культивацию по технике «%s»." % [person.person_name, c.technique_name()])
 
+func take_longevity(person: Resident) -> bool:
+	var c := person.cultivation
+	if not person.life.needs_pill(c) or person.task in BandTrade.TASKS or person.rival != null:
+		return false
+	for i: int in person.life.preference(c):
+		var added := person.life.consume(i, c)
+		if added > 0:
+			event_recorded.emit("%s · %s · +%s жизни." % [person.person_name, Alchemy.LIFE_NAMES[i], Resident.Life.duration(added)])
+			return true
+	return false
+
 func seek_cultivation_purchases(speaker: Resident) -> void:
 	for person in living:
-		if person == speaker or person.cultivation == null or person.paid_guard or person.cultivation.breaking_through() \
+		if person == speaker or person.paid_guard or (person.cultivation != null and person.cultivation.breaking_through()) \
 				or person.mountain_id >= 0 or person.admission.pending() or person.on_trip:
 			continue
 		if Sect.belongs(person):
@@ -3697,7 +4429,7 @@ func seek_cultivation_purchases(speaker: Resident) -> void:
 		use_owned_manual(person)
 		if seek_core_manual(person):
 			continue
-		if person.cultivation.ready_for_pill():
+		if person.cultivation != null and person.cultivation.ready_for_pill():
 			check_cultivation_progress(person, person.cultivation.rank)
 		start_goal_trip(person)
 
@@ -3705,12 +4437,12 @@ func start_goal_trip(person: Resident) -> bool:
 	var item := Finances.purchase(person, market)
 	if item == Finances.NONE:
 		return false
-	var seller := office_holder(Finances.CITY, &"alchemist")
+	var seller := office_holder(Finances.seller_city(person, market, item), &"alchemist")
 	if seller == null:
 		return false
 	# Stagger arrivals. Stock still belongs to the shop until a real purchase.
 	for other in living:
-		if other.task in SHOP_TRIPS and Finances.goal(other) == item:
+		if other.task in SHOP_TRIPS and Finances.goal(other, market) == item:
 			return false
 	person.task = &"goal_shop"
 	person.activity = "Идёт к алхимику за покупкой · " + Market.CATALOG[item].name
@@ -3721,13 +4453,13 @@ func start_goal_trip(person: Resident) -> bool:
 	return true
 
 func visit_goal_shop(person: Resident) -> void:
-	var city := Finances.CITY
-	var seller := office_holder(city, &"alchemist")
 	var item := Finances.purchase(person, market)
+	var city := Finances.seller_city(person, market, item)
+	var seller := office_holder(city, &"alchemist")
 	if seller != null and item != Finances.NONE:
 		var counter := seller.point + SHOP_COUNTER_OFFSET
 		if town.city_at(person.point) != city or person.point.distance_to(counter) > SHOP_COUNTER_REACH:
-			if person.path.is_empty():
+			if person.path.is_empty() or person.path[-1].distance_to(counter) > SHOP_COUNTER_REACH:
 				route_between_cities(person, counter, city)
 			return
 		var offer := market.buy(city, Market.CATALOG[item].id, person.silver)
@@ -3737,6 +4469,10 @@ func visit_goal_shop(person: Resident) -> void:
 				person.cultivation.learn_manual(offer.index)
 				person.cultivation.select_manual(offer.index)
 				event_recorded.emit("%s — покупка мануала «%s» за %d серебра. Продолжает культивацию." % [person.person_name, offer.name, offer.price])
+			elif offer.kind == &"longevity":
+				person.life.goods[offer.index] += 1
+				event_recorded.emit("%s купил «%s» за %d серебра." % [person.person_name, offer.name, offer.price])
+				take_longevity(person)
 			else:
 				person.breakthrough_pills[offer.index] += 1
 				event_recorded.emit("%s — купил «%s» за %d серебра." % [person.person_name, offer.name, offer.price])
@@ -3962,9 +4698,29 @@ func can_buy_furnace(lord: Resident) -> bool:
 	var reserve := FURNACE_RESERVE_DAYS * guard_count(city) * GUARD_WAGE
 	return treasuries[city] >= Alchemy.price(Alchemy.FURNACE_OFFER) + reserve
 
-func start_furnace_trip(lord: Resident) -> void:
-	lord.task = &"furnace_exit"
-	lord.activity = "Отправляется в Нефритовый Журавль за мануалом «Печь небесной души»"
+func lord_longevity_order(lord: Resident) -> Dictionary:
+	var city := lord.home_city
+	var c := lord.cultivation
+	if city < 0 or lord.office != &"lord" or not lord.life.needs_pill(c) or (c != null and (c.injured or c.breaking_through())):
+		return {}
+	if c != null and c.ready_for_pill() and Finances.goal(lord, market) < Market.LIFE_FIRST:
+		return {}
+	var reserve := FURNACE_RESERVE_DAYS * guard_count(city) * GUARD_WAGE
+	for i: int in lord.life.preference(c):
+		if lord.life.gain(i, c) == 0:
+			continue
+		var item := Market.LIFE_FIRST + i
+		var destination := Finances.seller_city(lord, market, item)
+		if destination < 0:
+			continue
+		var price := market.price_at(destination, item)
+		if lord.silver >= price or treasuries[city] >= price + reserve:
+			return {"item":item, "city":destination, "personal":lord.silver >= price}
+	return {}
+
+func start_lord_purchase(lord: Resident, longevity := false) -> void:
+	lord.task = &"life_exit" if longevity else &"furnace_exit"
+	lord.activity = "Отправляется за пилюлей долголетия" if longevity else "Отправляется в Нефритовый Журавль за мануалом «Печь небесной души»"
 	if lord.room >= 0:
 		var door: Vector2 = town.buildings[lord.room].foot
 		set_route(lord, PackedVector2Array([door + Vector2.UP, door + Vector2.DOWN]))
@@ -3974,7 +4730,7 @@ func start_furnace_trip(lord: Resident) -> void:
 		lord.meditating = false
 	event_recorded.emit("%s · %s" % [lord.person_name, lord.activity])
 
-func advance_furnace_trip(lord: Resident) -> void:
+func advance_lord_purchase(lord: Resident) -> void:
 	var city := lord.home_city
 	if lord.office != &"lord" or city < 0 or city >= town.city_areas.size() or lord.home_room < 0 or lord.home_room >= town.buildings.size():
 		end_trade_errand(lord)
@@ -3989,12 +4745,35 @@ func advance_furnace_trip(lord: Resident) -> void:
 			else:
 				route_between_cities(lord, door + Vector2.DOWN, city)
 		return
+	if lord.task == &"life_exit":
+		if not lord.path.is_empty():
+			return
+		lord.task = &"life_shop"
 	if lord.task == &"furnace_exit":
 		if not lord.path.is_empty():
 			return
 		lord.task = &"furnace_shop"
 	# The money stays available for city expenses until the lord reaches the counter.
-	if can_buy_furnace(lord):
+	if lord.task == &"life_shop":
+		var order := lord_longevity_order(lord)
+		if not order.is_empty():
+			var vendor := office_holder(order.city, &"alchemist")
+			var counter := vendor.point + SHOP_COUNTER_OFFSET
+			if town.city_at(lord.point) != order.city or lord.point.distance_to(counter) > SHOP_COUNTER_REACH:
+				if lord.path.is_empty() or lord.path[-1].distance_to(counter) > SHOP_COUNTER_REACH:
+					route_between_cities(lord, counter, order.city)
+				return
+			var sale := market.buy(order.city, Market.CATALOG[order.item].id, lord.silver if order.personal else treasuries[city])
+			if not sale.is_empty():
+				if order.personal:
+					lord.silver -= sale.price
+				else:
+					treasuries[city] -= sale.price
+				lord.life.goods[sale.index] += 1
+				news_recorded.emit("%s купил «%s» за %d серебра %s." % [lord.person_name, sale.name, sale.price,
+					"на свои деньги" if order.personal else "из городской казны"], lord, order.city)
+				take_longevity(lord)
+	elif can_buy_furnace(lord):
 		var vendor := office_holder(Alchemy.FURNACE_CITY, &"alchemist")
 		var counter := vendor.point + SHOP_COUNTER_OFFSET
 		if town.city_at(lord.point) != Alchemy.FURNACE_CITY or lord.point.distance_to(counter) > SHOP_COUNTER_REACH:
@@ -4016,7 +4795,7 @@ func advance_furnace_trip(lord: Resident) -> void:
 func seek_star_manuals(day: int, hour: float, speaker: Resident) -> void:
 	for person in living:
 		var c := person.cultivation
-		if c == null or c.rank < 21 or c.rank > 30 or person == speaker or c.injured or c.breaking_through():
+		if c == null or ((c.rank < 21 or c.rank > 40) and person.office != &"lord") or person == speaker or c.injured or c.breaking_through():
 			continue
 		if person.mountain_id >= 0 or person.last_star_day == day or person.last_mountain_day == day or person.rival != null or person.guard_defending or person.on_trip or person.admission.pending():
 			continue
@@ -4029,27 +4808,38 @@ func seek_star_manuals(day: int, hour: float, speaker: Resident) -> void:
 			continue
 		if person.paid_guard and (raid_alarm_gates[person.home_city] >= 0 or not person.meditating):
 			continue
-		if Finances.owned_for_rank(person, 31) >= 0:
-			if c.rank == 30:
+		if person.office == &"lord" and not lord_longevity_order(person).is_empty():
+			start_lord_purchase(person, true)
+			continue
+		if c.rank < 21 or c.rank > 40:
+			continue
+		var goal := 41 if c.rank>=31 else 31
+		if Finances.owned_for_rank(person, goal) >= 0:
+			if c.rank == goal-1:
 				use_owned_manual(person)
 			continue
 		if person.office == &"lord" and can_buy_furnace(person):
-			start_furnace_trip(person)
+			start_lord_purchase(person)
 			continue
 		# A stable daily draw prevents more simulation ticks from increasing the chance.
 		var draw := hash(Vector3i(person.person_name.hash(), day, manual_sites.star_seed))
 		if posmod(draw, 100) >= ManualSites.search_chance(c.rank) or hour < 7.0 + posmod(draw >> 8, 24) * 0.25:
 			continue
-		var id := posmod(draw >> 16, Mountains.FALLS.size())
-		if manual_sites.searched[id] == day:
-			id = 1 - id
-		if manual_sites.searched[id] != day:
+		# The search ends at midnight after the next day. Allow for detours.
+		var id := -1
+		var nearest := (2.0-hour/24.0)*DAY*person.walking_speed()*0.8
+		for i in Mountains.FALLS.size():
+			var distance := person.point.distance_to(Mountains.SPOTS[i])
+			if manual_sites.searched[i]!=day and distance<nearest:
+				nearest=distance
+				id=i
+		if id>=0:
 			start_star_search(person, id, day)
 
 func start_star_search(person: Resident, id: int, day: int) -> void:
 	person.mountain_id = id
 	person.last_star_day = day
-	person.activity = "Ищет «Звёздную Душу» · " + Town.RIDGE_NAMES[id]
+	person.activity = ("Ищет северный мануал · " if person.cultivation.rank>=31 else "Ищет «Звёздную Душу» · ") + Town.RIDGE_NAMES[id]
 	person.task = &"star_search"
 	if person.room >= 0:
 		var door: Vector2 = town.buildings[person.room].foot
@@ -4075,11 +4865,14 @@ func return_from_search(person: Resident) -> void:
 		person.path.append(office_position(person.home_room))
 
 func try_star_find(person: Resident, id: int, day: int) -> bool:
-	if not manual_sites.search(id, day):
+	var found := manual_sites.find_book(id,day,person.cultivation.rank if person.cultivation!=null else 0)
+	if found<0:
 		return false
-	person.begin_cultivation(Cultivation.STAR)
-	person.cultivation.select_manual(Cultivation.STAR)
-	news_recorded.emit("%s находит мануал «Звёздная Душа» у водопада · %s." % [person.person_name, Town.RIDGE_NAMES[id]], person, -1)
+	person.begin_cultivation(found)
+	person.cultivation.select_manual(found)
+	if found in Cultivation.NORTHERN:
+		person.receive_artifact(ManualSites.heirloom(found))
+	news_recorded.emit("%s находит мануал «%s» у водопада · %s." % [person.person_name, Cultivation.MANUALS[found].name, Town.RIDGE_NAMES[id]], person, -1)
 	return true
 
 func advance_star_search(person: Resident, id: int, day: int) -> void:
@@ -4105,6 +4898,7 @@ func advance_star_search(person: Resident, id: int, day: int) -> void:
 
 func seek_mountain(day: int, speaker: Resident) -> void:
 	var id := (day - 1) % Mountains.DOORS.size()
+	var dwelling := abodes.nearby(Mountains.CENTERS[id])
 	var best := INF
 	var visitor: Resident
 	for person in living:
@@ -4124,7 +4918,13 @@ func seek_mountain(day: int, speaker: Resident) -> void:
 				continue
 		elif person.home_city < 0 or not free_for_trade(person, person.home_city) or person.home_room >= 0:
 			continue
+		var site:=expeditions.RIDGES.find(id)
+		if expeditions.patrols.known(expeditions.patrols.side_of(person),site,day)>expeditions.patrols.strength(person.cultivation):
+			continue
 		var distance := person.point.distance_to(Mountains.DOORS[id])
+		if not dwelling.is_empty() and dwelling.owner>=0 and all_people[dwelling.owner]==person:
+			visitor=person
+			break
 		if person.known_caves & (1 << id):
 			distance *= 0.75
 		if distance < best:
@@ -4136,7 +4936,7 @@ func seek_mountain(day: int, speaker: Resident) -> void:
 
 func start_mountain_visit(visitor: Resident, id: int, day: int) -> void:
 	var known := (visitor.known_caves & (1 << id)) != 0
-	var spring := not known or mountain_days[id] <= day
+	var spring := id < Mountains.FALLS.size() and (not known or mountain_days[id] <= day)
 	var goal: Vector2 = Mountains.SPOTS[id] if spring else Mountains.DOORS[id]
 	var original_task := visitor.task
 	visitor.task = &"mountain_spring" if spring else &"mountain_door"
@@ -4173,8 +4973,27 @@ func advance_mountain(person: Resident, delta: float, day: int) -> void:
 	if person.task in Mountains.INDOOR_TASKS:
 		advance_in_cave(person, id, delta, day)
 		return
+	# Collision avoidance used to permit lateral steps into the ridge. Walk
+	# out by the shortest free radius before asking the route graph for a path.
+	if town.ridge_at(person.point,Town.RIDGE_ROUTE_MARGIN):
+		for radius in [1.0,2.0,4.0,8.0,16.0,32.0]:
+			for ray in 16:
+				var clear:Vector2=person.point+Vector2.from_angle(ray*TAU/16)*radius
+				if not town.route_crossed(clear,clear) and walkable_land.call(clear):
+					var before:=person.point
+					person.walk_toward(clear,delta,person.walking_speed())
+					update_body_cell(person,before)
+					person.reset_walk_recovery()
+					return
+		return
 	move_person(person, delta)
 	match person.task:
+		&"spirit_hunt", &"vault_guard":
+			expeditions.patrols.walk(self,person,day)
+			return
+		&"seek_cub", &"seek_vault", &"vault_home":
+			expeditions.walk(self,person,day)
+			return
 		&"star_exit", &"star_search", &"star_return":
 			advance_star_search(person, id, day)
 			return
@@ -4189,7 +5008,7 @@ func advance_mountain(person: Resident, delta: float, day: int) -> void:
 				if not (person.known_caves & (1 << id)):
 					person.known_caves |= 1 << id
 					event_recorded.emit("%s · открыта пещера «%s»." % [person.person_name, Mountains.NAMES[id]])
-				person.task = &"cave_plant" if mountain_days[id + 2] <= day else &"cave_lotus"
+				person.task = &"cave_plant" if mountain_days[id + Mountains.FALLS.size()] <= day else &"cave_lotus"
 				person.activity = "Исследует " + Mountains.NAMES[id]
 				person.pause = Mountains.PRACTICE_TIME
 				var previous := person.point
@@ -4216,7 +5035,7 @@ func advance_in_cave(person: Resident, id: int, delta: float, day: int) -> void:
 	var center: Vector2 = Mountains.CENTERS[id]
 	var target := center + Mountains.ARRIVAL
 	if person.task == &"cave_plant":
-		target = Mountains.SPOTS[id + 2]
+		target = Mountains.SPOTS[id + Mountains.FALLS.size()]
 	elif person.task == &"cave_lotus":
 		var player: Dictionary = hero_status.call()
 		target = center + Vector2(-1.35 if player.point.x >= center.x else 1.35, 0)
@@ -4233,7 +5052,8 @@ func advance_in_cave(person: Resident, id: int, delta: float, day: int) -> void:
 				var gained := person.cultivation.lotus_insight(id)
 				if gained > 0.0:
 					event_recorded.emit("%s · озарение в пещере · +%.1f познания." % [person.person_name, gained])
-			person.practice(practice / DAY, town.terrain_bonus(person.point))
+			abodes.visit(self,person)
+			person.practice(practice / DAY, town.terrain_bonus(person.point)+abodes.bonus_for(self,person))
 			person.pause -= practice
 			if person.pause <= 0.0:
 				person.task = &"cave_exit"
@@ -4242,7 +5062,7 @@ func advance_in_cave(person: Resident, id: int, delta: float, day: int) -> void:
 	var previous := person.point
 	person.walk_toward(target, delta, person.walking_speed())
 	if person.task == &"cave_plant" and person.point.distance_to(target) <= 1.5:
-		gather_spirit(person, id + 2, day)
+		gather_spirit(person, id + Mountains.FALLS.size(), day)
 		person.task = &"cave_lotus"
 	elif person.task == &"cave_exit":
 		person.activity = "Идёт к выходу"
@@ -4251,29 +5071,56 @@ func advance_in_cave(person: Resident, id: int, delta: float, day: int) -> void:
 			return_from_mountain(person)
 	update_body_cell(person, previous)
 
+static func claims_seat(p: Resident, seat: Vector2) -> bool:
+	return p.alive and p.activity == "Идёт к статуе журавля" and not p.path.is_empty() and p.path[-1].distance_squared_to(seat) < 0.01
+
+func free_statue_seat(person: Resident, seat: Vector2) -> bool:
+	if not _deciding:
+		if not cultivation_seat_is_open(person, seat):
+			return false
+		for p in living:
+			if p != person and claims_seat(p, seat):
+				return false
+		return true
+	if not _seat_bodies.has(seat):
+		_seat_bodies[seat] = nearby_bodies(seat, BODY_CLEARANCE)
+	for p in _seat_bodies[seat]:
+		if p != person and p.alive:
+			return false
+	if hero_body.is_finite() and ((hero_body - seat) / BODY_CLEARANCE).length_squared() < 1.0:
+		return false
+	if not _seat_claims.has(seat):
+		var claims: Array[Resident] = []
+		for p in _seats:
+			if claims_seat(p, seat):
+				claims.append(p)
+		_seat_claims[seat] = claims
+	for p in _seat_claims[seat]:
+		if p != person and claims_seat(p, seat):
+			return false
+	return true
+
 func cultivate_in_town(person: Resident, city: int) -> void:
-	var first := all_people.find(person)
-	var point := Vector2.INF
-	for slot in Town.CULTIVATION_SEATS:
-		var candidate := town.cultivation_seat(city, first + slot)
+	var seats := town.cultivation_seats(city)
+	for candidate in seats:
 		if person.point.distance_squared_to(candidate) <= 0.35 * 0.35:
 			person.activity = person.practice_activity("Культивирует у журавля")
 			person.meditating = true
 			return
-		if point.is_finite():
-			continue
-		if not candidate.is_finite() or not cultivation_seat_is_open(person, candidate):
-			continue
-		var reserved := (_seats if _deciding else living).any(func(other: Resident) -> bool:
-			return other.alive and other != person and other.activity == "Идёт к статуе журавля" \
-				and not other.path.is_empty() and other.path[-1].distance_squared_to(candidate) < 0.01)
-		if not reserved:
+	var point := Vector2.INF
+	var first := all_people.find(person)
+	for slot in seats.size():
+		var candidate := seats[posmod(first + slot, seats.size())]
+		if free_statue_seat(person, candidate):
 			point = candidate
+			break
 	if point.is_finite():
 		person.activity = "Идёт к статуе журавля"
 		if _deciding and not _seats.has(person):
 			_seats.append(person)
 		route_to(person, point, city)
+		if _deciding and not _seat_claims[point].has(person):
+			_seat_claims[point].append(person)
 	else:
 		person.activity = "Ждёт места у журавля"
 		person.meditating = false
@@ -4425,7 +5272,7 @@ func recruit_guard_for_recovery(person: Resident, city: int) -> bool:
 	return guard_count(city) < MIN_CITY_WATCH and recruit_guard(person, city, fposmod(now, DAY) * 24.0 / DAY)
 
 func job_openings(city: int) -> int:
-	if under_attack(city) or population(city) >= CAPACITIES[city]:
+	if under_attack(city) or population(city) >= capacity[city]:
 		return 0
 	var available := 0
 	var guards := guard_count(city)
@@ -4444,7 +5291,7 @@ func job_openings(city: int) -> int:
 	for p in living:
 		if p.task == &"arrival" and p.market_city == city:
 			incoming += 1
-	return maxi(0, mini(available, CAPACITIES[city] - population(city)) - incoming)
+	return maxi(0, mini(available, capacity[city] - population(city)) - incoming)
 
 func migrate_for_work(person: Resident, day: int) -> bool:
 	var best := -1
@@ -4485,8 +5332,7 @@ func leave_city(person: Resident) -> void:
 	route_to(person, camp + Vector2.from_angle(rng.randf_range(0, TAU)) * rng.randf_range(0.0, 4.0), -1)
 
 func forest_camp(city: int) -> Vector2:
-	var base: Vector2 = town.portals[city]
-	return base + (Vector2(35, -65) if city == 0 else Vector2(34, 95))
+	return Watch.camp(city)
 
 func join_band(person: Resident) -> void:
 	var volunteer := person.task == &"band_seek"
@@ -4549,6 +5395,10 @@ func act_for_bands() -> void:
 		band.members = band.members.filter(func(person: Resident) -> bool: return person.alive)
 		if band.members.is_empty():
 			band.raid_city = -1
+			continue
+		if band.raid_city < 0 and band.get("watch",-1)>=last_day:
+			for guard in band.members:
+				if guard.rival==null:stay_at_bandit_camp(guard,band.camp,false)
 			continue
 		if band.raid_city < 0 and band.members.size() >= BANDIT_RAID_SIZE and now - band.last_raid >= 6.0 * DAY:
 			var city := 0
@@ -4655,12 +5505,12 @@ func act_for_ambush(band: Dictionary, player: Dictionary) -> void:
 	var target_point := Vector2.INF
 	if not night and band.members.size() >= BANDIT_AMBUSH_SIZE:
 		var camp: Vector2 = band.camp
-		if player.alive and player.cultivates and camp.distance_squared_to(player.point) < 38.0 * 38.0 and town.city_at(player.point) < 0:
+		if player.alive and player.cultivates and camp.distance_squared_to(player.point) < 38.0 * 38.0 and town.city_at(player.point) < 0 and band.members.any(func(p): return sees_hero(p,player)):
 			party = ambush_party(band.members, player.point, player.get("combat_strength", 18.0), 1)
 			if not party.is_empty():
 				target_point = player.point
 		if party.is_empty():
-			target = closest_person(camp, 38.0, func(candidate: Resident) -> bool:
+			target = closest_wildlife_person(camp, 38.0, func(candidate: Resident) -> bool:
 				return candidate.task != &"camp" and candidate.task not in BandTrade.TASKS and not (candidate.task == &"arrival" and candidate.role == "Странник") \
 					and candidate.faction != band.name and not candidate.merchant_robbed and town.city_at(candidate.point) < 0 \
 					and (candidate.task == &"merchant" or candidate.cultivation != null) \
@@ -4699,6 +5549,8 @@ func ambush_against(members: Array, target: Resident) -> Array[Resident]:
 		for ally in nearby_bodies(target.point, Vector2.ONE * 5.0, target):
 			if ally.alive and ally.faction == target.faction and ally.point.distance_squared_to(target.point) < 25.0:
 				opponents += 1
+				if opponents * BANDIT_AMBUSH_SIZE > members.size():
+					return []
 				strength += combat_strength(ally.strength(), ally.cultivation, ally.health())
 	return ambush_party(members, target.point, strength, opponents)
 
@@ -4759,6 +5611,10 @@ func stay_at_bandit_camp(person: Resident, camp: Vector2, night: bool) -> void:
 	person.meditating = cultivation != null and (night or cultivation.qi < 0.5 * cultivation.max_qi())
 	person.activity = "Культивирует в лагере" if person.meditating else "Высматривает путников на дороге"
 
+func sees_hero(person: Resident,player: Dictionary) -> bool:
+	var veil: int = player.get("veil",0)
+	return veil<=0 or person.point.distance_to(player.point)<=3.2 or Abodes.Sense.detects(person.cultivation,person.point,player.point,veil)
+
 func act_for_raider(person: Resident, band: Dictionary, player: Dictionary) -> void:
 	var city: int = band.raid_city
 	var inside := town.city_at(person.point) == city and not inside_gate_passage(person.point)
@@ -4767,7 +5623,7 @@ func act_for_raider(person: Resident, band: Dictionary, player: Dictionary) -> v
 	var hero_outside: bool = hero_city < 0 and at_raid_approach(player.point, city)
 	var separation := person.point.distance_to(Vector2(player.point))
 	person.task = &"raid"
-	if player.alive and (inside or on_approach) and (hero_city == city or hero_outside):
+	if player.alive and (inside or on_approach) and (hero_city == city or hero_outside) and sees_hero(person,player):
 		if separation <= npc_attack_reach(person, BANDIT_REACH) and bandit_strike_clear(person.point, player.point):
 			hero_hit.call(person, person.strength() * 0.30, BANDIT_REACH)
 			return
@@ -4805,10 +5661,15 @@ func at_raid_approach(point: Vector2, city: int) -> bool:
 	return false
 
 func bandit_strike_clear(from: Vector2, to: Vector2) -> bool:
-	var steps := maxi(1, ceili(from.distance_to(to) / 0.22))
-	for step in range(1, steps):
-		if town.wall_at(from.lerp(to, float(step) / steps), 0.08):
-			return false
+	var bounds := Rect2(from, Vector2.ZERO).expand(to).grow(0.1)
+	for city in town.city_areas:
+		if not bounds.intersects(city, true):
+			continue
+		var steps := maxi(1, ceili(from.distance_to(to) / 0.22))
+		for step in range(1, steps):
+			if town.wall_at(from.lerp(to, float(step) / steps), 0.08):
+				return false
+		break
 	return not town.ridge_crossed(from, to)
 
 func raid_destination(person: Resident, city: int) -> Vector2:
@@ -4858,7 +5719,7 @@ func resolve_bandit_hit(attacker: Resident, target: Resident, band: Dictionary, 
 		return
 	if target.alive and band.raid_city < 0 and town.city_at(target.point) < 0:
 		petitions.mark_road(band.name, target.point, last_day)
-	var defender: Resident = escorts.get(target)
+	var defender: Resident = campaigns.escort(self,target) if target.task == Campaigns.TASK else escorts.get(target)
 	if defender != null and defender.alive and defender.point.distance_to(attacker.point) <= npc_attack_reach(defender, BANDIT_REACH) and bandit_strike_clear(defender.point, attacker.point):
 		attack_target(defender, attacker, defender.strength() * 0.30, BANDIT_REACH,
 			func(hit: float, source: Vector2) -> void:
@@ -4867,7 +5728,7 @@ func resolve_bandit_hit(attacker: Resident, target: Resident, band: Dictionary, 
 	var body := damage_person(target, damage, false, false, "нападение · " + attacker.person_name, from, null, attacker)
 	if not body.is_empty():
 		share_loot(body, band)
-	elif target.alive and target.task == &"merchant" and (target.medicines[0] > 0 or Freight.cargo(target) > 0) and target.health() <= Resident.MORTAL_MAX_HP * MERCHANT_SURRENDER_HP:
+	elif target.alive and target.task == &"merchant" and (target.medicines[0] > 0 or Freight.cargo(target) > 0 or target.wares[0] + target.wares[1] > 0) and target.health() <= Resident.MORTAL_MAX_HP * MERCHANT_SURRENDER_HP:
 		var members: Array = band.members.filter(func(person: Resident) -> bool: return person.alive)
 		if members.is_empty():
 			return
@@ -4877,6 +5738,10 @@ func resolve_bandit_hit(attacker: Resident, target: Resident, band: Dictionary, 
 			var lost := roundi(target.herbs[herb] * MERCHANT_STOLEN_SHARE)
 			target.herbs[herb] -= lost
 			share_items(members, band.split_rule, "herbs", herb, lost)
+		for kind in target.wares.size():
+			var stolen_goods := roundi(target.wares[kind] * MERCHANT_STOLEN_SHARE)
+			target.wares[kind] -= stolen_goods
+			share_items(members,band.split_rule,"wares",kind,stolen_goods)
 		target.merchant_robbed = true
 		share_items(members, band.split_rule, "medicines", 0, stolen)
 		news_recorded.emit("%s отдал шайке «%s» часть груза. Осталось пилюль · %d, трав · %d." % [target.person_name, band.name, target.medicines[0], Freight.cargo(target)], target, -1)
@@ -4922,11 +5787,15 @@ func share_items(members: Array, rule: int, kind: String, index: int, amount: in
 
 func store_item(person: Resident, kind: String, index: int, amount := 1) -> void:
 	match kind:
+		"wares": person.wares[index] += amount
+		"ore": person.ore[index] += amount
+		"artifacts": person.receive_artifact(index,amount)
 		"scrolls": person.scrolls[index] += amount
 		"pills": person.breakthrough_pills[index] += amount
 		"medicines": person.medicines[index] += amount
 		"herbs": person.herbs[index] += amount
 		"spirit_herbs": person.spirit_herbs[index] += amount
+		"longevity": person.life.goods[index] += amount
 		"beast_materials": person.beast_materials[index] += amount
 
 func clear_den(person: Resident, day: int) -> void:
@@ -4950,7 +5819,7 @@ func clear_den(person: Resident, day: int) -> void:
 		person.path.clear()
 	attack_target(person, combat_target, person.strength() * HUNT_DAMAGE, base_reach,
 		func(damage: float, _from: Vector2) -> void:
-			wildlife.strike_target(target.type, target.id, damage, day), true)
+			wildlife.strike_target(target.type, target.id, damage, day,person), true)
 
 func npc_attack_reach(person: Resident, base_reach: float) -> float:
 	return Abilities.BASIC_ATTACK_RANGE if person.cultivation != null and npc_attack.is_valid() else base_reach
@@ -4977,6 +5846,7 @@ func closest_wildlife_person(point: Vector2, radius: float, eligible: Callable, 
 		return null
 	# Build lazily, after the residents have moved, only on ticks with searches.
 	if _wildlife_cells.is_empty():
+		_allied_cells.clear()
 		for person in living:
 			var cell := wildlife_cell(person.point)
 			if not _wildlife_cells.has(cell):
@@ -4991,6 +5861,18 @@ func closest_wildlife_person(point: Vector2, radius: float, eligible: Callable, 
 			var cell := Vector2i(x, y)
 			if not _wildlife_cells.has(cell):
 				continue
+			# A courtyard often contains a hundred members of one school.
+			# Cache only within this batch, before the next movement or intake.
+			if _deciding and not allied_sect.is_empty():
+				if not _allied_cells.has(cell):
+					var team: StringName = _wildlife_cells[cell][0].faction
+					for member: Resident in _wildlife_cells[cell]:
+						if member.faction != team:
+							team = &""
+							break
+					_allied_cells[cell] = team
+				if _allied_cells[cell] == allied_sect:
+					continue
 			for person: Resident in _wildlife_cells[cell]:
 				if not allied_sect.is_empty() and person.faction == allied_sect:
 					continue
@@ -5019,11 +5901,16 @@ func closest_person(point: Vector2, radius: float, eligible: Callable) -> Reside
 func damage_person(person: Resident, amount: float, wildlife_kill := false, nonlethal := false, cause := "", source := Vector2.INF, victor: Resident.Merits = null, killer: Resident = null, by_hero := false) -> Dictionary:
 	if not person.alive or person.task in Mountains.INDOOR_TASKS:
 		return {}
+	if amount > 0.0:
+		person.plan_at = 0.0
+		transport.interrupt(self,person)
 	if person.pending_practice > 0.0:
 		settle_practice(person)
 	person.pending_walk = 0.0
 	var before := person.health()
 	var limit := 1.0 if nonlethal else 0.0
+	if not nonlethal and not abodes.owners.is_empty():
+		amount=maxf(1,amount-abodes.shield(all_people.find(person),person.point,source))
 	if person.cultivation == null:
 		person.mortal_health = maxf(limit, person.mortal_health - amount)
 	else:
@@ -5035,6 +5922,8 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 			person.show_hit(source, now)
 			combat_visual.emit(source, person.point, &"qi_impact", losses.x)
 	var damage := before - person.health()
+	if not nonlethal and (by_hero or killer!=null) and amount>0.0:
+		ties.attacked(self,person.social_id,-1 if by_hero else killer.social_id,person.health()>0)
 	if killer != null and factions.enemies(Factions.of(person), Factions.of(killer)):
 		if Factions.of(killer) == Factions.CRIMSON and person.home_city >= 0 and \
 				(person.paid_guard or town.city_areas[person.home_city].grow(20).has_point(person.point)):
@@ -5043,7 +5932,7 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 		person.show_hit(source, now)
 		combat_visual.emit(source, person.point, &"impact", damage)
 		if person.task == &"merchant" and not nonlethal and town.city_at(person.point) < 0:
-			attack_sites[maxi(1, person.market_city)] = {"until": now + DAY * ROAD_WARNING_DAYS, "point": person.point}
+			attack_sites[maxi(1,person.merchant_destination if person.merchant_destination > 0 else person.market_city)] = {"until": now + DAY * ROAD_WARNING_DAYS, "point": person.point}
 	if person.health() > 0.0:
 		if damage > 0.0 and not nonlethal:
 			var maximum := Resident.MORTAL_MAX_HP if person.cultivation == null else person.cultivation.max_hp()
@@ -5054,6 +5943,16 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 		if damage > 0.0 and not nonlethal and person.cultivation != null and npc_escape.is_valid():
 			npc_escape.call(person, before, source)
 		return {}
+	return finish_death(person, wildlife_kill, cause, victor, killer, by_hero)
+
+func finish_death(person: Resident, wildlife_kill: bool, cause: String, victor: Resident.Merits, killer: Resident, by_hero: bool) -> Dictionary:
+	if not person.alive:
+		return {}
+	expeditions.on_death(self,person)
+	ties.death(self,person,killer,by_hero)
+	specialties.release(self,person)
+	guilds.on_death(self,person)
+	person.life.death_day = last_day
 	# Closing the workplace interrupts an active shift before its payday.
 	# A replacement can offer a new one through the ordinary hiring rules.
 	if person.office == &"tavern" or person.is_trading_post_keeper():
@@ -5062,7 +5961,12 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 			if worker.task == shift and worker.home_city == person.home_city and worker.shift_ends_at > 0.0:
 				worker.shift_ends_at = 0.0
 				worker.task = &"idle"
+	var assignment: Dictionary = campaigns.duty.get(person,{})
+	var carried_goods := Campaigns.carries(assignment,all_people,person)
+	transport.leave(person)
 	person.alive = false
+	if not person.wanted_by.is_empty():
+		campaigns.Warrants.resolve(self,person,victor,killer,by_hero)
 	campaigns.release(self,person)
 	if person.office == &"alchemist":
 		market.register_artisan(person.home_city, null)
@@ -5093,12 +5997,16 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 	living.erase(person)
 	remove_body(person)
 	_watch_counts.clear()
+	families.schemes.death(self,person,killer)
 	if escorts.has(person):
 		release_escort(person)
 	elif person.task == &"escort":
 		escorts.erase(escorts.find_key(person))
 	var detail := "нападение зверя" if wildlife_kill else cause
-	news_recorded.emit("%s — гибель%s." % [person.person_name, " (%s)" % detail if not detail.is_empty() else ""], person, town.city_at(person.point))
+	var message := "%s — гибель%s." % [person.person_name, " (%s)" % detail if not detail.is_empty() else ""]
+	if cause == "старость":
+		message = "%s — смерть от старости. Возраст · %s." % [person.person_name, Resident.Life.year_text(person.life.age(last_day))]
+	news_recorded.emit(message, person, town.city_at(person.point))
 	if person.contract_city >= 0:
 		market.cancel_job(person.contract_city, person.contract_kind)
 	if person.den_order >= 0:
@@ -5113,19 +6021,46 @@ func damage_person(person: Resident, amount: float, wildlife_kill := false, nonl
 		person.medicines.fill(0)
 		person.herbs.fill(0)
 		person.silver = 0
+	var uid:=person.uid if not person.uid.is_empty() else "crane/"+str(person.social_id)
+	var key:=bodies.fallen(uid,person.person_name,person.cultivation,17,person.point,last_day,cause,person.role=="Бандит",
+		families.hero_uid() if by_hero else (killer.uid if killer!=null else ""),families.hero_name if by_hero else (killer.person_name if killer!=null else ""),person.life.birth_day)
+	if not key.is_empty():
+		bodies.ground[key].guarded=bodies.ground[key].get("vacant",false) or expeditions.lives.guarded(body)
+		bodies.ground[key].links=preload("res://yin_community.gd").crane_circle(self,person)
 	body.rank = person.cultivation.rank if person.cultivation != null else 0
 	body.technique = person.cultivation.technique_name() if person.cultivation != null else ""
+	body.longevity = person.life.goods.duplicate()
+	person.life.goods.fill(0)
+	person.hidden_fruit = 0
 	body.spirit_herbs = person.spirit_herbs.duplicate()
 	person.spirit_herbs.fill(0)
 	body.beast_materials = person.beast_materials.duplicate()
 	person.beast_materials.fill(0)
+	body.wares = person.wares.duplicate()
+	person.wares.fill(0)
+	body.ore = person.ore.duplicate()
+	person.ore.fill(0)
+	body.artifacts = person.artifacts.duplicate()
+	person.artifacts.fill(0)
+	if person.cultivation != null:
+		person.cultivation.gear.reset_slots()
+	var natural := cause in ["старость","исчерпан срок жизни при прорыве"]
+	var named := abodes.bequeath(self,person,body,natural)
+	var inherited := families.death(self,person,body,natural and not named)
+	abodes.vacate(self,person,body,natural and not named and not inherited)
+	if carried_goods:
+		body.silver += assignment.cash
+		for i in assignment.goods.size():
+			body.medicines[i] += assignment.goods[i]
+		for i in assignment.plants.size():
+			body.herbs[i] += assignment.plants[i]
 	return body
 
 func add_remains(point: Vector2, name: String, silver: int, scrolls: PackedInt32Array,
 		pills: PackedInt32Array, medicines: PackedInt32Array, herbs: PackedInt32Array, wildlife_kill := false) -> Dictionary:
-	var body := {"point": point, "name": name, "silver": silver, "scrolls": scrolls.duplicate(),
+	var body := {"wares":Specialties.empty(),"ore":Mines.empty(),"artifacts": Cultivation.Equipment.empty(), "point": point, "name": name, "silver": silver, "scrolls": scrolls.duplicate(),
 		"pills": pills.duplicate(), "medicines": medicines.duplicate(), "herbs": herbs.duplicate(),
-		"beast_materials": BeastLoot.empty(), "spirit_herbs": Mountains.empty_stock(),
+		"beast_materials": BeastLoot.empty(), "spirit_herbs": Mountains.empty_stock(), "longevity": PackedInt32Array([0,0,0,0,0]),
 		"bag": false, "decays_at": now + CORPSE_DAYS * DAY, "wildlife_kill": wildlife_kill,
 		"rank": -1, "technique": "", "species": "", "beast_id": -1}
 	body.scrolls.resize(Cultivation.MANUALS.size())
@@ -5136,7 +6071,7 @@ func add_remains(point: Vector2, name: String, silver: int, scrolls: PackedInt32
 
 func receive_found_manual(person: Resident, book: int, place: String) -> void:
 	var c := person.cultivation
-	if book in Cultivation.ALCHEMY_BOOKS and (c == null or c.manual_levels[book] == 0):
+	if book in Cultivation.CRAFT_BOOKS and (c == null or c.manual_levels[book] == 0):
 		person.begin_cultivation(book)
 		if not Sect.belongs(person) and (c == null or c.active_manual < 0 or Cultivation.MANUALS[c.active_manual].ceiling <= Cultivation.MANUALS[book].ceiling):
 			person.cultivation.select_manual(book)
@@ -5149,6 +6084,12 @@ func receive_found_manual(person: Resident, book: int, place: String) -> void:
 
 func collect_nearby_loot(speaker: Resident) -> void:
 	var day := int(now / DAY)
+	for i in grove.points.size():
+		if grove.ready[i] > day:
+			continue
+		var finder := closest_loot_collector(grove.points[i], speaker)
+		if finder != null and (finder.task != Campaigns.TASK or i != Grove.TREE):
+			harvest_longevity(finder, i)
 	for id in manual_sites.searched.size():
 		if manual_sites.searched[id] >= day:
 			continue
@@ -5162,13 +6103,16 @@ func collect_nearby_loot(speaker: Resident) -> void:
 		if finder != null:
 			var book := manual_sites.take(i)
 			receive_found_manual(finder, book, "погибший ученик")
+			var item := Cultivation.Equipment.find_at(i,manual_sites.star_seed)
+			finder.receive_artifact(item)
+			event_recorded.emit("%s находит «%s» у погибшего ученика." % [finder.person_name,Cultivation.Equipment.NAMES[item]])
 			if finder.cultivation != null:
 				finder.cultivation.alchemy.learn(ManualSites.recipe_for(i, book))
 	if remains.is_empty():
 		return
 	var active_hunts := {}
 	for person in living:
-		if person.task == &"hunt" and person.hunt_target >= 0:
+		if person.task in [&"hunt",Campaigns.TASK] and person.hunt_target >= 0:
 			active_hunts[person.hunt_target] = true
 	for index in range(remains.size() - 1, -1, -1):
 		var body := remains[index]
@@ -5193,14 +6137,29 @@ func collect_nearby_loot(speaker: Resident) -> void:
 			credit_loot(collector, loot)
 		event_recorded.emit(message + ".")
 
+func harvest_longevity(finder: Resident, i: int) -> bool:
+	if i < 0 or i >= grove.points.size() or finder.point.distance_to(grove.points[i]) > LOOT_REACH or not loot_reachable(finder.point, grove.points[i]):
+		return false
+	if i == Grove.TREE and not Post.can_pick(self, Factions.of(finder)):
+		return false
+	if not grove.harvest(i, finder.life.goods, last_day):
+		return false
+	news_recorded.emit("%s · находка в лесу · %s." % [finder.person_name, Grove.name_for(i)], finder, -1)
+	return true
+
 func closest_loot_collector(point: Vector2, speaker: Resident, at_waterfall := false) -> Resident:
 	var best := LOOT_REACH * LOOT_REACH
 	var collector: Resident
 	for person in nearby_bodies(point, Vector2.ONE * LOOT_REACH):
 		# Dedicated seekers resolve their own arrival. Passersby need no prior training.
-		if at_waterfall and (person.task == &"star_search" or person.scrolls[Cultivation.STAR] > 0 \
-				or (person.cultivation != null and person.cultivation.manual_levels[Cultivation.STAR] > 0)):
-			continue
+		if at_waterfall:
+			if person.task == &"star_search":
+				continue
+			if person.cultivation!=null and person.cultivation.rank>=31:
+				if Finances.owned_for_rank(person,41)>=0:
+					continue
+			elif person.scrolls[Cultivation.STAR]>0 or (person.cultivation!=null and person.cultivation.manual_levels[Cultivation.STAR]>0):
+				continue
 		if person == speaker or person.meditating or person.guard_defending or person.rival != null or person.task in [&"duel", &"hunt"]:
 			continue
 		if now - maxf(person.strike_at, person.hurt_at) < LOOT_COMBAT_DELAY or (person.cultivation != null and person.cultivation.breaking_through()):
@@ -5233,6 +6192,8 @@ func credit_loot(person: Resident, loot: Dictionary) -> void:
 		for index in stack.size():
 			if stack[index] > 0:
 				store_item(person, key, index, stack[index])
+	if loot.longevity[4] > 0:
+		news_recorded.emit("%s подобрал плод долголетия · %s." % [person.person_name,loot.name],person,-1)
 
 func take_loot(point: Vector2, reach: float, beast_id := -1) -> Dictionary:
 	var best := reach * reach
@@ -5260,6 +6221,8 @@ func take_remains_loot(index: int) -> Dictionary:
 	return loot
 
 func has_loot(body: Dictionary) -> bool:
+	if expeditions.lives.guarded(body):
+		return false
 	if body.silver > 0:
 		return true
 	for key in LOOT_STACKS:
@@ -5270,6 +6233,10 @@ func has_loot(body: Dictionary) -> bool:
 
 func markers(bounds: Rect2) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
+	for i in Mines.POINTS.size():
+		if bounds.grow(4).has_point(Mines.POINTS[i]):
+			result.append({"type":"mine","point":Mines.POINTS[i],"label":mines.title(i),"color":Mines.TINT[Mines.grade(i,50)],"kind":i,"left":mines.remaining[i]})
+	grove.markers(bounds, last_day, result, Post.owner(self), Post.contested(self))
 	for plant in plants:
 		if plant.ripe and bounds.has_point(plant.point):
 			result.append({"point": plant.point, "type": "herb", "label": Market.HERB_NAMES[plant.kind],
@@ -5447,8 +6414,38 @@ func free_gate_position(origin: Vector2, gate: Vector2, occupied: Array[Vector2]
 				return candidate
 	return origin
 
+# Only use the network for long trips between known stops. Local jobs and
+# wilderness exploration keep their own paths and obstacle avoidance.
+func regional_route(person: Resident, origin: int, target: Vector2, destination: int) -> bool:
+	if person.point.distance_squared_to(target) < 250.0 * 250.0:
+		return false
+	var network := Town.network
+	var start := network.entrances[origin] if origin >= 0 else network.near_node(person.point)
+	var end := network.entrances[destination] if destination >= 0 else network.near_node(target)
+	if not start.is_finite() or not end.is_finite() or start == end:
+		return false
+	var path := barracks_exit(person.point,target)
+	if origin >= 0:
+		var gate := town.road_gate(origin)
+		var lane := gate_lane(person,origin,gate,false)
+		var point := person.point if path.is_empty() else path[-1]
+		path.append_array(departure_path(origin,point,lane,gate_inward(origin,gate)))
+	path.append_array(network.path(start,end))
+	if destination >= 0:
+		var gate := town.road_gate(destination)
+		var lane := gate_lane(person,destination,gate,true)
+		var inward := gate_inward(destination,gate) * GATE_PASS_DEPTH
+		path.append_array(PackedVector2Array([lane-inward,lane,lane+inward]))
+		path.append_array(local_path(destination,lane+inward,target))
+	elif path[-1] != target:
+		path.append(target)
+	set_route(person,path)
+	return true
+
 func route_to(person: Resident, target: Vector2, dest_city: int) -> void:
 	var origin := town.city_at(person.point)
+	if regional_route(person,origin,target,dest_city):
+		return
 	var path := barracks_exit(person.point, target)
 	var point := person.point if path.is_empty() else path[-1]
 	if origin >= 0 and origin != dest_city:
@@ -5457,7 +6454,7 @@ func route_to(person: Resident, target: Vector2, dest_city: int) -> void:
 		var lane := gate_lane(person, origin, gate, false)
 		var inside := lane + inward
 		var outside := lane - inward
-		if person.task in [&"camp", &"sect_trial", &"sect_envoy", &"mountain_spring", &"mountain_door", &"star_search"] and (gate == Town.NORTH_GATE or gate == Town.BLACK_SOUTH_GATE):
+		if person.task in [&"camp", &"sect_trial", &"sect_envoy", &"mountain_spring", &"mountain_door", &"star_search", &"seek_cub", &"seek_vault",&"vault_guard",&"spirit_hunt",&"winter_road",BorderResponse.ENVOY,BorderResponse.WATCH] and (gate == Town.NORTH_GATE or gate == Town.BLACK_SOUTH_GATE):
 			path.append_array(departure_path(origin, point, lane, gate_inward(origin, gate)))
 		else:
 			path.append_array(local_path(origin, point, inside))
@@ -5468,7 +6465,7 @@ func route_to(person: Resident, target: Vector2, dest_city: int) -> void:
 		var gate := gate_toward(dest_city, point)
 		var inward := gate_inward(dest_city, gate) * GATE_PASS_DEPTH
 		var lane := gate_lane(person, dest_city, gate, true)
-		if gate == Town.NORTH_GATE and person.task in [&"star_return", &"mountain_home"]:
+		if gate == Town.NORTH_GATE and person.task in [&"star_return", &"mountain_home",&"winter_home"]:
 			# Approach the north wall from outside even if the ridge detour ended beside it.
 			path.append(lane - Vector2(0, 12))
 		path.append(lane - inward)
@@ -5489,9 +6486,18 @@ func barracks_exit(from: Vector2, target: Vector2) -> PackedVector2Array:
 	return PackedVector2Array([Vector2(door.x, minf(from.y, door.y - 0.5)), door + Vector2.DOWN])
 
 func set_route(person: Resident, path: PackedVector2Array) -> void:
+	person.plan_at = 0.0
+	if transport.tickets.has(person):
+		transport.leave(person)
+	if person.pending_practice > 0.0:
+		settle_practice(person)
 	person.pending_walk = 0.0
 	var traversable := PackedVector2Array()
 	var previous := person.point
+	if person.task == Campaigns.TASK and campaigns.duty.get(person,{}).get("kind") in [Economy.TRADE,Campaigns.Protection.MISSION,Campaigns.Protection.WATCH,Campaigns.Supplies.FIELD,Campaigns.Supplies.VILLAGE]:
+		path = Economy.around_hall(previous,path)
+	if border_response!=null and person.ring_warning>now:
+		path=border_response.avoid(person,path,now)
 	for waypoint in path:
 		var segment := town.ridge_detour(previous, waypoint)
 		if segment.is_empty():

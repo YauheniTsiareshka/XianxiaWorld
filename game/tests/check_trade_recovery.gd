@@ -143,15 +143,30 @@ func check_recovery() -> void:
 		sim.advance(1.0)
 	check(first.medicines[0] > 0 and sim.town.city_at(first.point) == -1, "First shipment underway")
 	sim.society.damage_person(first, 1000)
+	# Supply a real delivered quote before the periodic fallback merchant arrives.
+	# Without this the third-day replacement can fill the job before the volunteer.
+	sim.market.advance_supply(3.0)
+	var witness := sim.society.new_traveler(sim.town.portals[1] + Vector2(8,2))
+	witness.home_city = 1
+	witness.task = &"visit_white"
+	witness.silver = 2 * sim.society.portals.fare(1,0) + 100
+	sim.society.add_person(witness)
+	sim.society.route_between_cities(witness,sim.town.portals[0],0)
+	for step in 60:
+		sim.society.move_person(witness,0.25)
+		if sim.town.city_at(witness.point) == 0:
+			break
+	check(sim.town.city_at(witness.point) == 0 and not sim.news.latest(0,1).is_empty(),"Visitor carries prices to White Crane")
 	var original_names := {}
 	for p in sim.residents:
 		original_names[p.person_name] = true
 	var heard := false
 	var departed := false
+	var replacement: Resident
 	var delivered := false
 	var name := ""
-	for i in 4500:
-		sim.advance(1.0)
+	for i in ceili(sim.town.freight_distances[1] / (5 * Resident.SPEED)) + 600:
+		sim.advance(5.0 if departed else 1.0)
 		if not heard:
 			for p in sim.residents:
 				if p.task == &"trade_tip" and p.market_city == 1:
@@ -180,9 +195,30 @@ func check_recovery() -> void:
 				var wallet := guard.silver
 				check(sim.restore_state(sim.save_state()), "Save escorted freight")
 				var restored := sim.society.all_people[id]
+				replacement = restored
 				var hired: Resident = sim.society.escorts.get(restored)
 				check(hired != null and hired.silver == wallet and restored.person_name == client_name and hired.person_name == guard.person_name, "No duplicate wages")
 				break
+		# The distant shop can legitimately go broke during the thirty-day trip.
+		# Check the unpaid cargo first, then simulate new cash at this shop only.
+		if replacement != null and replacement.alive and replacement.activity == "Ждёт оплаты за груз" and sim.market.stock[1][ITEM] == 0:
+			check(replacement.medicines[0] > 0 and not sim.market.accepts_freight(1),"No unpaid transfer")
+			print("Replacement waiting with ",replacement.medicines[0]," pills, shop has ",sim.market.funds[1]," needs ",sim.market.freight_bid(0,1))
+			var payment := 0
+			for unit in replacement.medicines[0]:
+				payment += sim.market.freight_bid(unit,1)
+			sim.market.funds[1] = payment
+			var before := replacement.silver
+			# Inspect payment at handoff, before the merchant buys return cargo.
+			var receipts := []
+			var record := func(city: int, count: int) -> void:
+				receipts.append([city,count,replacement.silver-before,sim.market.funds[1]])
+			var expected := [1,replacement.medicines[0],payment,0]
+			sim.society.freight_delivered.connect(record)
+			sim.society.trade_at_shop(replacement)
+			sim.society.freight_delivered.disconnect(record)
+			print("Handoff ",receipts," expected ",expected," after return purchases ",replacement.silver-before)
+			check(receipts == [expected],"Restocked cash pays for the waiting shipment once")
 		if sim.market.stock[1][ITEM] > 0:
 			delivered = true
 			break
@@ -192,6 +228,14 @@ func check_recovery() -> void:
 	var expected := 200 + maxi(0, 3 - units) * Market.PRICE_STEP
 	print("Replacement delivered ", units, " units at Black Crane. New price ", sim.market.import_price())
 	check(sim.market.import_price() == expected and sim.society.trade_rumor(1).is_empty() == (expected == 200), "Local shortage reflects the actual shipment")
-	check(not sim.society.trade_rumor(0).is_empty(), "White Crane has not yet heard about the delivery")
-	var traders := sim.residents.filter(func(p: Resident): return p.task == &"merchant")
-	check(traders.size() == 2 and traders.any(func(p: Resident): return p.person_name == name), "One new volunteer alongside the surviving merchant")
+	var report := sim.news.latest(0,1)
+	check(not report.is_empty() and report.at < sim.elapsed and report.quote.price > expected, "The delivery does not update a remote quote instantly")
+	var fresh := sim.news.fresh(report,sim.elapsed - sim.news.RUMOR_DAYS * sim.society.DAY)
+	check(sim.society.trade_rumor(0).is_empty() == (not fresh or report.quote.bids.is_empty()), "An old quote expires even when the shipment is still on the road")
+	# Count the same independent positions as replace_merchants. A guild's
+	# hired caravan occupies a separate post.
+	var traders := sim.society.living.filter(func(p: Resident):
+		return p.task in [&"merchant",&"trade_tip"] and p.home_city <= 0 and sim.society.guilds.trip_for(sim.society,p).is_empty())
+	var expected_carriers := sim.town.city_areas.size()-1
+	print("Active carriers ",traders.size()," / ",expected_carriers)
+	check(traders.size() == expected_carriers and traders.any(func(p: Resident): return p.person_name == name), "Volunteer restores the carrier roster for all inland routes")

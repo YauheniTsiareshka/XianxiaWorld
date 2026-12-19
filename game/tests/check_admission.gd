@@ -141,13 +141,13 @@ func check_crimson_trial(dialogue: Conversation) -> void:
 
 func check_recruit() -> void:
 	var society := sim.society
-	var person := society.new_traveler(Town.SECT_PATH[0])
+	var person := society.new_traveler(Town.SECT_PATH[-2])
 	person.silver = 0
 	society.add_person(person)
 	var name := person.person_name
 	check(society.apply_to_sect(person, Cultivation.VINE), "Mortal without money may apply")
 	advance(2)
-	check(person.point != Town.SECT_PATH[0] and not person.admission.joined, "Walk to court")
+	check(person.point != Town.SECT_PATH[-2] and not person.admission.joined, "Walk to court")
 	check(sim.restore_state(sim.save_state()), "Save on the road")
 	advance(110)
 	person = sim.society.sect.members.get(name)

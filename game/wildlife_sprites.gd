@@ -11,6 +11,16 @@ const ACTIONS := 3
 const FEET_Y := 112.0
 const ATTACK_DURATION := 0.48
 
+# Rows share timing with ordinary animals, but evolved beasts have their own
+# orthographic sheets. West is the horizontal reflection of east.
+const FORMS := {
+	"wolf":["moon-wolf","astral-wolf"],
+	"bear":["stone-bear","jade-bear"],
+	"fox":["spirit-fox","nine-fox"],
+}
+const FORM_SCALE := {"wolf":80.0,"bear":66.0,"fox":83.0}
+const FORM_FEET := 180.0
+var forms := {}
 var frames := {}
 var sprites: Dictionary[int, Sprite2D] = {}
 var wildlife: Wildlife
@@ -20,15 +30,22 @@ func _ready() -> void:
 	name = "WildlifeSprites"
 	y_sort_enabled = true
 	for kind: String in SPECIES:
-		var facing_frames := []
-		for direction: String in DIRECTIONS:
-			var path := "res://art/%s-%s.png" % [kind, direction]
-			var sheet := RasterArt.grid_frames(path, FRAMES_PER_ACTION, ACTIONS, false)
-			if sheet.size() != FRAMES_PER_ACTION * ACTIONS:
-				break
-			facing_frames.append(sheet)
-		if facing_frames.size() == DIRECTIONS.size():
-			frames[kind] = facing_frames
+		frames[kind] = load_directions("res://art/"+kind)
+		if frames[kind].is_empty():
+			frames.erase(kind)
+		for form in FORMS[kind]:
+			var sheets := load_directions("res://art/spirits/"+form)
+			if not sheets.is_empty():
+				forms[form] = sheets
+
+static func load_directions(prefix:String) -> Array:
+	var result := []
+	for direction: String in DIRECTIONS:
+		var sheet := RasterArt.grid_frames(prefix+"-"+direction+".png", FRAMES_PER_ACTION, ACTIONS, false)
+		if sheet.size() != FRAMES_PER_ACTION * ACTIONS:
+			return []
+		result.append(sheet)
+	return result
 
 func sync_visible(markers: Array[Dictionary], population: Wildlife, scenery_origin: Vector2) -> void:
 	wildlife = population

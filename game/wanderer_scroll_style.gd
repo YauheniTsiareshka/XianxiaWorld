@@ -12,7 +12,7 @@ const INK := Color("372b20")
 const MUTED := Color("6b5540")
 const RULE := Color("b69a70")
 const JADE := Color("466650")
-const TINTS := [Color("638a70"), Color("618797"), Color("408c87"), Color("d7713b"), Color("758dad"), Color("568445"), Color("408062"), Color("ad663d"), Color("7151ae"), Color("c32b4c")]
+const TINTS := [Color("638a70"), Color("618797"), Color("408c87"), Color("d7713b"), Color("758dad"), Color("568445"), Color("408062"), Color("ad663d"), Color("7151ae"), Color("c32b4c"), Color("a45a29"), Color("445b98"), Color("1daaca"), Color("a13fb9"), Color("b88639"), Color("ba4926"), Color("3986b2"), Color("9b6929"), Color("528536"), Color("395ecb"), Color("18866d")]
 const BRANCH_ICONS := "res://art/core-manuals.png"
 const WATER_ICONS := "res://art/quiet-water-icons.png"
 const QUIET_WATER := 2
@@ -135,7 +135,61 @@ static func cauldron_icon(tint: Color) -> Texture2D:
 	image.fill_rect(Rect2i(9, 12, 4, 4), Color("ffdb82"))
 	return ImageTexture.create_from_image(image)
 
+static func ore_icon(tint: Color) -> Texture2D:
+	var image := Image.create(22,22,false,Image.FORMAT_RGBA8)
+	image.fill(Color.TRANSPARENT)
+	for y in range(3,20):
+		var x := maxi(2,9-y)
+		var right := mini(19,11+y)
+		if y > 16:
+			x += y-16
+			right -= y-16
+		image.fill_rect(Rect2i(x,y,right-x+1,1),Color("322f36"))
+		if y > 3 and y < 19:
+			image.fill_rect(Rect2i(x+1,y,right-x-1,1),Color("625e64") if y < 12 else Color("48454e"))
+	for p: Vector2i in [Vector2i(9,5),Vector2i(5,9),Vector2i(13,10),Vector2i(9,14)]:
+		image.fill_rect(Rect2i(p,Vector2i(4,4)),tint.darkened(0.35))
+		image.fill_rect(Rect2i(p,Vector2i(3,3)),tint)
+		image.set_pixelv(p,tint.lightened(0.6))
+	return ImageTexture.create_from_image(image)
+
+static func forge_icon(tint: Color) -> Texture2D:
+	var image := Image.create(22,22,false,Image.FORMAT_RGBA8)
+	image.fill(Color.TRANSPARENT)
+	var edge := Color("382f33")
+	image.fill_rect(Rect2i(1,9,20,4),edge)
+	image.fill_rect(Rect2i(3,10,16,2),tint)
+	image.fill_rect(Rect2i(7,13,8,5),tint)
+	image.fill_rect(Rect2i(4,17,14,3),edge)
+	for i in 4:
+		image.fill_rect(Rect2i(10-i,1+i,1+2*i,1),tint)
+		image.fill_rect(Rect2i(10-i,7-i,1+2*i,1),tint)
+	image.fill_rect(Rect2i(9,3,3,3),Color("ffdc81"))
+	return ImageTexture.create_from_image(image)
+
+const LakeIcons = preload("res://lake_icons.gd")
+
 static func manual_icon(manual: int) -> Texture2D:
+	if manual in Cultivation.SOUL_BOOKS:return preload("res://yin_panel.gd").seal_icon(5+manual-Cultivation.UNBOUND)
+	if manual==Cultivation.YIN:return preload("res://yin_panel.gd").seal_icon(4)
+	if manual in Cultivation.LAKE_BOOKS:
+		return LakeIcons.icon(manual-Cultivation.BOGATYR,0)
+	if manual == Cultivation.PACT or manual in Cultivation.NORTHERN:
+		var sigil := Image.create_empty(22,24,false,Image.FORMAT_RGBA8)
+		for y in range(-10,11):
+			for x in range(-10,11):
+				var r := Vector2(x,y)
+				var mark := absf(sin(r.angle()*3.0))*r.length()<1.1 or absf(r.length()-6)<1
+				if manual == Cultivation.PACT:
+					var pad := Vector2(absf(r.x),r.y)
+					mark = pad.distance_to(Vector2(0,3)) <= 4 or pad.distance_to(Vector2(2,-4)) <= 1.8 or pad.distance_to(Vector2(6,-1)) <= 1.8
+				if manual==Cultivation.ECLIPSE:
+					mark = (r-Vector2(4,-2)).length()>7
+				if r.length()<=10:
+					sigil.set_pixel(x+11,y+12,TINTS[manual].lightened(0.56) if mark else TINTS[manual].darkened(0.55))
+		return ImageTexture.create_from_image(sigil)
+	if manual in Cultivation.FORGE_BOOKS:
+		return forge_icon(TINTS[manual])
 	if manual in Cultivation.ALCHEMY_BOOKS:
 		return cauldron_icon(TINTS[manual])
 	if manual in Cultivation.BRANCHES:
@@ -149,6 +203,8 @@ static func manual_icon(manual: int) -> Texture2D:
 static func technique_ability_icon(id: int) -> Texture2D:
 	var manual := Cultivation.ability_manual(id)
 	var kind := Cultivation.ability_kind(id)
+	if manual in Cultivation.LAKE_BOOKS:
+		return LakeIcons.icon(manual-Cultivation.BOGATYR,kind+1)
 	if manual in Cultivation.BRANCHES:
 		return branch_icon(manual, kind + 1)
 	if manual == QUIET_WATER:
@@ -224,8 +280,13 @@ static func ability_parameters(hero: Cultivation, id: int, combat: HeroAbilities
 		var cost := hero.ability_cost(id) if combat == null else combat.cast_cost(hero, id)
 		rows.append("Ци %.1f · подготовка %.2f с" % [cost, hero.ability_prepare_time(id)])
 	match kind:
-		Cultivation.AbilityType.AREA:
-			rows.append("Радиус %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)])
+		Cultivation.AbilityType.AREA, Cultivation.AbilityType.RITUAL:
+			var effect := "+%.0f к удару"
+			if Cultivation.ability_manual(id) == Cultivation.OAK:
+				effect = "+%.0f к поглощению"
+			elif Cultivation.ability_manual(id) == Cultivation.VELES:
+				effect = "до %.0f ци/с с цели" if kind == Cultivation.AbilityType.RITUAL else "+%.0f к удару духа"
+			rows.append("Радиус %.1f м · " % hero.ability_range(id) + effect % hero.ability_power(id))
 		Cultivation.AbilityType.ATTACK:
 			rows.append("Дальность %.1f м · +%.0f к удару" % [hero.ability_range(id), hero.ability_power(id)])
 			if combat != null and combat.empowered(id):
@@ -239,7 +300,8 @@ static func ability_parameters(hero: Cultivation, id: int, combat: HeroAbilities
 			rows.append("Дальность %.1f м" % hero.ability_range(id))
 			rows.append("Телепорт от курсора." if Cultivation.aims_away_from_cursor(id) else "Телепорт к курсору.")
 		Cultivation.AbilityType.ESCAPE:
-			rows.append("Дальность %.1f м" % hero.ability_range(id))
+			if hero.ability_range(id) > 0:
+				rows.append("Дальность %.1f м" % hero.ability_range(id))
 	var cooldown := hero.ability_cooldown(id)
 	if cooldown > 0.0:
 		rows.append("Перезарядка %.1f с" % cooldown)
@@ -253,7 +315,7 @@ static func ability_tooltip(hero: Cultivation, id: int, combat: HeroAbilities = 
 		ability.name, Cultivation.ABILITY_TYPES[kind], manual.name, wrap_description(ability.description),
 	]
 	if not hero.knows_ability(id):
-		return tooltip + "\nОткроется при освоении %d" % Cultivation.ABILITY_UNLOCK_LEVELS[kind]
+		return tooltip + "\nОткроется при освоении %d" % Cultivation.unlock_at(id)
 	if Cultivation.is_active_ability(id):
 		tooltip += "\n\nМастерство · уровень %d" % hero.ability_mastery(id)
 	var parameters := ability_parameters(hero, id, combat)

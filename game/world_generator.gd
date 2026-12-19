@@ -53,6 +53,12 @@ static func generate(seed_value: int) -> Dictionary:
 		regions[index]["id"] = index + 1
 		if index + 1 == WorldData.CRANE_REGION:
 			regions[index]["name"] = WorldData.CRANE_NAME
+		elif index + 1 == WorldData.WINTER_REGION and regions[index].biome == "snow":
+			regions[index]["name"] = WorldData.WINTER_NAME
+		elif index+1==WorldData.LAKE_REGION and regions[index].biome=="forest":
+			regions[index]["name"]=WorldData.LAKE_NAME
+		elif index + 1 == WorldData.SAND_REGION and regions[index].biome == "desert":
+			regions[index]["name"] = WorldData.SAND_NAME
 	return {
 		"version": WorldData.VERSION, "seed": str(seed_value), "size_km": [100, 100],
 		"coast": WorldData.encode_points(coast), "regions": regions,

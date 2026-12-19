@@ -6,23 +6,24 @@ func run() -> void:
 	var map: Dictionary = JSON.parse_string(JSON.stringify(Generator.generate(41723)))
 	sim.load_map(map)
 	var s = sim.society
-	check(s.living.filter(func(p): return p.office == &"portal").size() == 6, "Two portal keepers in each city")
+	var cities := sim.town.portals.size()
+	check(s.living.filter(func(p): return p.office == &"portal").size() == 2*cities, "Two portal keepers in each city")
 	if failed:
 		quit(1)
 		return
 	var initial := sim.save_state()
-	var fares := [[0, 100, 60], [100, 0, 80], [60, 80, 0]]
-	for city in 3:
+	var fares := [[0, 1960, 940], [1960, 0, 1640], [940, 1640, 0]]
+	for city in cities:
 		var keeper = s.portals.on_duty(city, 0)
 		var partner = s.portals.on_duty(city, 1)
 		check(keeper != partner and keeper.home_city == city and partner.home_city == city, "Alternating staff")
 		sim.hero_point = sim.town.portals[city]
-		sim.silver = 100
-		check(not sim.use_portal(partner, (city + 1) % 3) and not sim.use_portal(keeper, city) and not sim.use_portal(keeper, 3), "Only the current keeper and a valid destination")
-		for dest in 3:
+		sim.silver = s.portals.fare(0,1)
+		check(not sim.use_portal(partner, (city + 1) % cities) and not sim.use_portal(keeper, city) and not sim.use_portal(keeper, cities), "Only the current keeper and a valid destination")
+		for dest in cities:
 			if city == dest:
 				continue
-			var fare: int = fares[city][dest]
+			var fare: int = fares[city][dest] if city<3 and dest<3 else 20*maxi(1,roundi(s.portals.distance(city,dest)/200.0))
 			var cash: int = s.treasuries[city]
 			var a: int = keeper.silver
 			var b: int = partner.silver
@@ -47,9 +48,14 @@ func run() -> void:
 	s = sim.society
 	check(s.portals.on_duty(0, 1).silver == earnings, "Earnings survive load")
 	var count: int = s.all_people.size()
-	for i in 6:
-		initial.region.society.people.pop_back()
-		initial.region.society.living.resize(initial.region.society.living.size() - 1)
+	# The village and northern sect now spawn after the keepers. Build a
+	# pre-portal save by removing the actual staff from this all-living roster.
+	var old := initial.region.society as Dictionary
+	for i in range(old.people.size() - 1, -1, -1):
+		if old.people[i].office == &"portal":
+			old.people.remove_at(i)
+	check(old.people.size() == count - 2*cities, "Legacy fixture has no portal staff")
+	old.living = PackedInt32Array(range(old.people.size()))
 	check(sim.restore_state(initial) and sim.society.all_people.size() == count, "Append keepers to an old campaign")
 	check(sim.restore_state(sim.save_state()) and sim.society.all_people.size() == count, "Do not duplicate staff")
 	check_replacement()
@@ -64,9 +70,9 @@ func check_replacement() -> void:
 	var partner := s.portals.on_duty(0, 1)
 	s.damage_person(keeper, 1000000.0, true)
 	sim.hero_point = sim.town.portals[0]
-	sim.silver = 100
+	sim.silver = s.portals.fare(0,1)
 	var wallet := partner.silver
-	check(not sim.use_portal(keeper, 1) and sim.use_portal(partner, 1) and partner.silver == wallet + 10, "A lone keeper covers both shifts")
+	check(not sim.use_portal(keeper, 1) and sim.use_portal(partner, 1) and partner.silver == wallet + s.portals.fare(0,1) * 0.1, "A lone keeper covers both shifts")
 	check(sim.restore_state(sim.save_state()), "Load a vacancy without reviving the keeper")
 	s = sim.society
 	check(s.portals.on_duty(0, 0) == s.portals.on_duty(0, 1), "Lone keeper is still on duty")
@@ -97,14 +103,15 @@ func check_dialogue() -> void:
 	var dialog = detail.conversation
 	view.set_physics_process(false)
 	detail.set_physics_process(false)
-	model.silver = 59
+	var fare: int = model.society.portals.fare(0,2)
+	model.silver = fare - 1
 	detail.apply_teleport(model.town.portals[0])
 	detail.interact_world()
 	check(dialog.visible and dialog.resident == model.society.portals.on_duty(0, 0) and model.hero_point == model.town.portals[0], "E opens a conversation without charging")
-	check(dialog.choices[0][0].contains("100") and dialog.choices[1][0].contains("60"), "Preview both fares")
+	check(dialog.choices[0][0].contains(str(model.society.portals.fare(0,1))) and dialog.choices[1][0].contains(str(fare)), "Preview both fares")
 	dialog.handle_key(KEY_2)
-	check(dialog.visible and model.silver == 59 and dialog.line.text.contains("серебра"), "Retry without paying")
-	model.silver = 60
+	check(dialog.visible and model.silver == fare - 1 and dialog.line.text.contains("серебра"), "Retry without paying")
+	model.silver = fare
 	dialog.handle_key(KEY_2)
 	check(not dialog.visible and model.silver == 0 and model.hero_point == detail.hero_position and model.town.city_at(model.hero_point) == 2, "Move simulation and camera together")
 	view.queue_free()

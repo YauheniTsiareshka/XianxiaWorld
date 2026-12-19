@@ -19,10 +19,11 @@ func _initialize() -> void:
 	sim.load_map(JSON.parse_string(JSON.stringify(Generator.generate(41723))))
 	var before := sim.save_state()
 	var sites := sim.society.manual_sites
-	check(sites.points.size() == 14 and sites.books.size() == 14, "Fourteen disciple sites")
+	check(sites.points.size() == 17 and sites.books.size() == 17, "Seventeen disciple sites")
+	check(sites.books.count(Cultivation.FORGING) == 2 and sites.books.count(Cultivation.HEAVENLY_FORGE) == 1, "Three forge books")
 	check(sites.books.count(Cultivation.ALCHEMY) == 3 and sites.books.count(Cultivation.SOUL_ALCHEMY) == 1, "Four alchemy manuals")
 	for i in sites.points.size():
-		check(sites.books[i] in (Cultivation.BRANCHES if i < 10 else Cultivation.ALCHEMY_BOOKS) and sim.town.city_at(sites.points[i]) < 0 and sim.is_regional_land(sites.points[i]), "One wilderness manual")
+		check(sites.books[i] in (Cultivation.BRANCHES if i < 10 else Cultivation.CRAFT_BOOKS) and sim.town.city_at(sites.points[i]) < 0 and sim.is_regional_land(sites.points[i]), "One wilderness manual")
 	var visitor := sim.society.new_traveler(sites.points[0])
 	visitor.task = &"merchant"
 	sim.society.add_person(visitor)
@@ -52,8 +53,8 @@ func _initialize() -> void:
 	check(not sim.interact_region() and sim.ruin_manual == book, "The ruins cannot be searched from the pier.")
 	var sample := func(tile: Vector2i) -> int:
 		return sim.terrain.Ground.BEACH * sim.terrain.VARIANTS if sim.terrain.is_land_tile(tile) else 0
-	var path := PackedVector2Array([Town.NORTH_GATE, Vector2(24698, 85460), Town.SECT_PATH[0], Town.RUINS])
-	path.append_array(PackedVector2Array(Town.SECT_PATH))
+	var path := PackedVector2Array([Town.RUINS])
+	path.append_array(Town.network.path(Town.Network.PORT_APPROACH,Town.SECT_COURT))
 	for i in range(1, path.size()):
 		var steps := ceili(path[i - 1].distance_to(path[i]) * 4)
 		for step in steps + 1:
@@ -86,10 +87,11 @@ func check_legacy(sim: Sim, state: Dictionary) -> void:
 	state.fields.scrolls.resize(3)
 	state.abilities.ability_cooldowns.resize(9)
 	var cultivators := [state.hero]
-	# Remove the sect from the fixture, preserving the residents appended after it.
+	# All sects and the family index appeared after the three-book save format.
 	var population: Dictionary = state.region.society
+	population.erase("families")
 	for index in range(population.people.size() - 1, -1, -1):
-		if population.people[index].faction == Town.SECT_NAME:
+		if Town.Roster.sect_id(population.people[index].faction) >= 0:
 			population.people.remove_at(index)
 	population.living.resize(population.people.size())
 	for i in population.people.size():
@@ -99,8 +101,8 @@ func check_legacy(sim: Sim, state: Dictionary) -> void:
 		if person.get("cultivation") is Dictionary:
 			cultivators.append(person.cultivation)
 	for hero in cultivators:
-		# The original shopkeepers did not yet have the alchemical manual.
-		if hero.active_manual == Cultivation.ALCHEMY:
+		# The original shopkeepers did not yet have crafting manuals.
+		if hero.active_manual in [Cultivation.ALCHEMY,Cultivation.FORGING]:
 			hero.active_manual = 0
 			hero.manual_levels[0] = 1
 			hero.erase("alchemy")

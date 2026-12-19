@@ -558,11 +558,12 @@ func black_crane_gate(model: Sim) -> String:
 	society.add_person(recruit)
 	var white_funds := society.treasuries[0]
 	var black_funds := society.treasuries[1]
-	var jade_funds := society.treasuries[2]
+	var after_wage := society.treasuries.duplicate()
+	after_wage[1] -= society.GUARD_WAGE
 	society.decide(recruit, 0, 12.0)
 	if not recruit.paid_guard or recruit.faction != &"Город Чёрного Журавля":
 		return "Black Crane must be able to recruit a mortal for gate duty."
-	if society.treasuries != PackedInt32Array([white_funds, black_funds - society.GUARD_WAGE, jade_funds]) or recruit.silver != society.GUARD_WAGE:
+	if society.treasuries != after_wage or recruit.silver != society.GUARD_WAGE:
 		return "A Black Crane recruit's first wage must come from the Black Crane treasury."
 	society.pay_guards(1)
 	if recruit.silver != society.GUARD_WAGE * 2 or society.treasuries[1] != black_funds - society.GUARD_WAGE * 2:
@@ -602,7 +603,7 @@ func resident_hunting(model: Sim) -> String:
 	model.resolve_resident_strikes()
 	society.now = model.elapsed
 	society.decide(hunter, 0, 12.0)
-	var hunted := PackedInt32Array([1, 1, 0, 0, 1, 0, 0])
+	var hunted := PackedInt32Array([1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
 	if model.wildlife.visible_beast(wolf.id) != null or hunter.get("beast_materials") != hunted:
 		return "A hunter must kill the animal and take its hide, fang and core from the corpse."
 	if hunter.cultivation.ability_progress(Cultivation.WATER_ATTACK) <= 0.0:
@@ -613,7 +614,7 @@ func resident_hunting(model: Sim) -> String:
 	hunter.path.clear()
 	hunter.point = keeper.point + Vector2.DOWN * 3.0
 	society.decide(hunter, 0, 12.0)
-	if hunter.silver != wallet + 65 or hunter.get("beast_materials") != PackedInt32Array([0, 0, 0, 0, 1, 0, 0]):
+	if hunter.silver != wallet + 65 or hunter.get("beast_materials") != PackedInt32Array([0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]):
 		return "The trading post must buy the hide and fang at the usual prices and leave the core for the alchemist."
 	# Check delivery along the road when the hunter has traveled back to White Crane.
 	hunter.point = society.trading_post_keeper(0).point + Vector2.DOWN * 3.0
@@ -621,8 +622,8 @@ func resident_hunting(model: Sim) -> String:
 	if hunter.path.size() < model.town.intercity_road.size():
 		return "An NPC carrying a core from town must follow the intercity road to the alchemist."
 	var alchemist := society.office_holder(1, &"alchemist")
-	for _step in 1200:
-		society.move_person(hunter, 1.0)
+	for _step in ceili(model.town.freight_distances[1] / (5 * hunter.walking_speed())) + 120:
+		society.move_person(hunter, 5.0)
 		if hunter.path.is_empty():
 			break
 	if hunter.point.distance_to(alchemist.point + Vector2.DOWN * 3.0) > 2.5:
@@ -635,6 +636,8 @@ func resident_hunting(model: Sim) -> String:
 	if not model.restore_state(model.save_state()) or model.market.get("beast_core_stock") != 1:
 		return "Stored beast cores must survive a save round-trip."
 	model.market.funds[1] = 2000
+	# Guarantee the successful retail branch after the hunter's delivery.
+	model.market.artisans[1].alchemy.skill = 100
 	if not model.market.accept_job(1, Market.Job.LOTUS) or model.market.deliver(1, PackedInt32Array([0, 0, 0, 1]), Market.Job.LOTUS) == 0:
 		return "Herb deliveries must supply the lotus after a core delivery."
 	if model.market.find_offer(1, &"pill_1").stock != 1 or model.market.get("beast_core_stock") != 0 or model.market.herb_stock[1][Market.CORE_LOTUS] != 0:
@@ -660,7 +663,7 @@ func black_crane_layout(model: Sim) -> String:
 			if footprint.grow(0.5).intersects(town.buildings[other].footprint):
 				return "The Black Crane buildings must have separate footprints."
 	var lord := model.society.office_holder(1, &"lord")
-	lord.point = Vector2(24657, 84626.3)
+	lord.point = town.portals[1] + Vector2(-15, 27.3)
 	var old := model.save_state()
 	old.erase("black_crane_layout")
 	if not model.restore_state(old) or model.town.building_at(model.society.office_holder(1, &"lord").point, 0.0) != town.BLACK_LORD_HOUSE:
@@ -826,7 +829,7 @@ func outdoor_combat(model: Sim) -> String:
 		return "Uncollected animal loot must stay in a bag after the carcass decays."
 	if not model.interact_region() or not model.hero_notice.contains("Шкура медведя") or not model.hero_notice.contains("Клык медведя") or not model.hero_notice.contains("Ядро зверя"):
 		return "A Core Formation bear must drop a beast core in addition to its hide and fang."
-	var collected := PackedInt32Array([1, 1, 1, 1, 1, 0, 0])
+	var collected := PackedInt32Array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0])
 	if model.beast_materials != collected:
 		return "The backpack must receive one of each beast material."
 	model.receive_region_hit(100000.0, model.hero_point + Vector2.UP)
@@ -1147,7 +1150,7 @@ func black_crane_plaza(model: Sim) -> String:
 	society.treasuries[1] = 0
 	var waiting: Array[TownResident] = []
 	for index in 9:
-		var person := society.new_traveler(Vector2(24685.0 + index % 3, 84629.5 + floorf(index / 3.0)))
+		var person := society.new_traveler(society.town.portals[1] + Vector2(13.0 + index % 3, 30.5 + floorf(index / 3.0)))
 		person.home_city = 1
 		person.market_city = 1
 		person.task = &"idle"
@@ -1336,8 +1339,11 @@ func municipal_revenue(model: Sim) -> String:
 		return "An unsuccessful purchase must leave both city treasuries unchanged."
 	model.market.buy(0, &"manual_0", 100)
 	model.market.buy(1, &"manual_0", 100)
-	if society.treasuries != PackedInt32Array([cash[0] + 15, cash[1] + 15, cash[2]]) \
-		or model.market.funds != PackedInt32Array([shops[0] + 85, shops[1] + 85, shops[2]]):
+	var after_tax := cash.duplicate()
+	for city in [0,1]:
+		after_tax[city] += 15
+		shops[city] += 85
+	if society.treasuries != after_tax or model.market.funds != shops:
 		return "Both cities must receive 15 percent of sales from the seller, at unchanged customer prices."
 	var trader := society.living.filter(func(p): return p.task == &"merchant").front() as TownResident
 	var wealth := trader.silver
@@ -1554,7 +1560,7 @@ func black_crane_commerce(model: Sim) -> String:
 func hunt_trade(model: Sim) -> String:
 	var keeper := model.society.living.filter(func(person): return person.person_name == "Цинь Цзе").front() as TownResident
 	var wallet := model.silver
-	var materials := PackedInt32Array([2, 1, 1, 1, 1, 1, 1])
+	var materials := PackedInt32Array([2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0])
 	model.beast_materials = materials.duplicate()
 	if not model.has_method("sell_hunt_material"):
 		return "The trading post has no way to buy hunting materials."
@@ -1568,10 +1574,15 @@ func hunt_trade(model: Sim) -> String:
 			BeastLoot.Item.FOX_HIDE, BeastLoot.Item.FOX_FANG]:
 		if not model.call("sell_hunt_material", keeper, item):
 			return "Hides and fangs from all three species must be sellable."
-	if model.silver != wallet + 260 or model.beast_materials != PackedInt32Array([1, 0, 0, 0, 1, 0, 0]):
+	if model.silver != wallet + 260 or model.beast_materials != PackedInt32Array([1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]):
 		return "Selling must pay the listed unit prices and take one piece per transaction."
 	if model.call("sell_hunt_material", keeper, BeastLoot.Item.BEAR_FANG) or model.silver != wallet + 260:
 		return "Selling from an empty stack must leave the wallet unchanged."
+	for item in [BeastLoot.Item.MOON_FANG,BeastLoot.Item.STONE_PLATE,BeastLoot.Item.FLAME_TAIL,BeastLoot.Item.ESSENCE]:
+		model.beast_materials[item]=1
+		var before:=model.silver
+		if not model.sell_hunt_material(keeper,item) or model.silver!=before+Market.HUNT_PRICES[item] or model.beast_materials[item]!=0:
+			return "Trade a lord trophy for its listed price exactly once."
 	return ""
 
 func markets(model: Sim) -> String:
@@ -1618,6 +1629,19 @@ func markets(model: Sim) -> String:
 	model.beast_materials[BeastLoot.Item.CORE] = 0
 	if model.call("commission_core_pill", 1) or model.market.herb_stock[1][3] != 1:
 		return "A missing beast core must not consume the alchemist's lotus."
+	# Check the actual risk first, then isolate the two ingredient sources at maximum skill.
+	var brewer := black.cultivation.alchemy
+	var initial_skill := brewer.skill
+	var odds := brewer.chance(6,black.cultivation.alchemy_level())
+	if odds <= 0 or odds >= 100:
+		return "A new Black Crane alchemist must face real risk for a core pill."
+	while posmod(hash(Vector3i(1,brewer.batches+1,6)),100) < odds:
+		brewer.batches += 1
+	model.beast_materials[BeastLoot.Item.CORE] = 1
+	if model.commission_core_pill(1) or model.hero.pills[1] != 0 or model.market.herb_stock[1][3] != 0 or model.beast_materials[BeastLoot.Item.CORE] != 0:
+		return "Failed commission must consume exactly the supplied ingredients and award no pill."
+	brewer.skill = 100
+	model.market.herb_stock[1][3] = 1
 	model.beast_materials[BeastLoot.Item.CORE] = 3
 	if not model.call("commission_core_pill", 1) or model.hero.pills[1] != 1 or model.market.herb_stock[1][3] != 0:
 		return "A beast core and a lotus supplied by the alchemist must produce one pill."
@@ -1626,6 +1650,7 @@ func markets(model: Sim) -> String:
 	model.herbs[3] = 1
 	if not model.call("commission_core_pill", 1) or model.hero.pills[1] != 2 or model.herbs[3] != 0 or model.beast_materials[BeastLoot.Item.CORE] != 1:
 		return "A lotus from the player's backpack must also work."
+	brewer.skill = initial_skill
 	model.hero = Cultivation.new(11)
 	model.hero.qi = 0.0
 	model.medicines[1] = 4
@@ -1666,10 +1691,10 @@ func settlement(model: Sim) -> String:
 	if black_arrivals.size() != 3:
 		return "Three passengers from the first ferry must be assigned to Black Crane."
 	var migrant := black_arrivals[0] as TownResident
-	for _step in 2400:
+	for _step in ceili(model.town.freight_distances[1] / (5 * migrant.walking_speed())) + 400:
 		society.index_gate_traffic()
 		for passenger in arrivals:
-			society.move_person(passenger, 0.5)
+			society.move_person(passenger, 5.0)
 		if migrant.path.is_empty():
 			if model.town.city_at(migrant.point) == 1:
 				break
@@ -1724,7 +1749,7 @@ func settlement(model: Sim) -> String:
 		return "The lord must approve a new tavern keeper after a death."
 	model.hero_point = model.town.portals[0]
 	var hidden := Vector2i((model.town.portals[1] / Sim.FOG_CELL_SIZE).floor())
-	model.silver = 100
+	model.silver = model.society.portals.fare(0,1)
 	if model.fog_cells.has(hidden) or not model.use_portal(model.portal_keeper_at(model.hero_point), 1) or not model.fog_cells.has(hidden):
 		return "The portal must move the hero and reveal its previously hidden destination."
 	if model.town.terrain_bonus(model.town.statues[0]) <= 0.0 or model.town.terrain_bonus(model.town.statues[0] + Vector2.UP * 16.0) != 0.0:
@@ -1736,12 +1761,15 @@ func wildlife_and_loot(model: Sim) -> String:
 	var bounds := Rect2(0, 0, 100000, 100000)
 	var markers := model.wildlife.markers(bounds)
 	var dens := markers.filter(func(entry: Dictionary) -> bool: return entry.type == "den")
-	if dens.size() != 18 or dens.any(func(den: Dictionary) -> bool: return den.count != 5):
-		return "Region 17 needs eighteen dens of five starting animals each."
+	var founders := {}
+	for den in dens:
+		founders[den.id] = den.count
+	if dens.size() != 18 or founders.values().count(5) != 12 or founders.values().count(6) != 6:
+		return "Region 17 needs 18 dens, six with an additional ancient founder."
 	model.wildlife.advance(0.0, 30)
 	markers = model.wildlife.markers(bounds)
-	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 216 \
-			or markers.any(func(entry: Dictionary) -> bool: return entry.type == "den" and entry.count != 12):
+	if markers.filter(func(entry: Dictionary) -> bool: return entry.type != "den").size() != 222 \
+			or markers.any(func(entry: Dictionary) -> bool: return entry.type == "den" and entry.count != founders[entry.id] + 7):
 		return "Each den must gain seven more individuals every thirty days."
 	if not markers.any(func(entry: Dictionary) -> bool: return entry.get("cultivation", "") == "Сердце зверя"):
 		return "Thirty-day-old beasts must begin cultivating without a manual."

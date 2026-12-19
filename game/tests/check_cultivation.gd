@@ -99,6 +99,9 @@ func check() -> String:
 	veteran.manual_levels[2] = 20
 	veteran.select_manual(2)
 	veteran.practice(5.0, 1.0)
+	if veteran.ready_for_pill():
+		return "Five days of practice must no longer fill the Core threshold."
+	veteran.practice(45.0, 1.0)
 	veteran.pills[1] = 1
 	veteran.attempt_breakthrough(0.8, 0.1)
 	if not veteran.injured or not is_equal_approx(veteran.max_qi(), 32600.0 * 0.45):
@@ -209,7 +212,7 @@ func check_manual_ranks_and_teleports() -> String:
 	var hero := Cultivation.new(30)
 	for id in Cultivation.ABILITY_LAYOUT.size():
 		var manual := Cultivation.ability_manual(id)
-		var threshold: int = Cultivation.ABILITY_UNLOCK_LEVELS[Cultivation.ability_kind(id)]
+		var threshold: int = Cultivation.unlock_at(id)
 		hero.manual_levels[manual] = threshold - 1
 		if hero.knows_ability(id):
 			return "High personal rank must not open an ability before its own manual reaches the threshold."

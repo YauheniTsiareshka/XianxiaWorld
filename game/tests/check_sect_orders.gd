@@ -1,7 +1,9 @@
 extends "res://tests/check_envoys.gd"
 
 const BAND := "Тени переправы"
-const CAMP := Vector2(24634, 85452)
+# A local patrol must fit the journey and the fight into the test window
+# even when the regional map moves the sect.
+const CAMP := Town.SECT_COURT + Vector2(80,40)
 
 func run() -> void:
 	root.add_child(dialog)
@@ -148,6 +150,7 @@ func npc_order() -> void:
 	var left := false
 	for i in 300:
 		sim.advance(1)
+		check(not sim.society.expeditions.missions.orders.has(pupil.social_id), "Band patrol cannot double as a vault expedition")
 		left = left or pupil.point.distance_to(Town.SECT_COURT) > 16.0
 		if assigned().is_empty():
 			break

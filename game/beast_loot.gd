@@ -3,10 +3,10 @@ extends RefCounted
 const Cultivation = preload("res://cultivation_state.gd")
 const CORE_REALM := 2
 
-enum Item { WOLF_HIDE, WOLF_FANG, BEAR_HIDE, BEAR_FANG, CORE, FOX_HIDE, FOX_FANG }
+enum Item { WOLF_HIDE, WOLF_FANG, BEAR_HIDE, BEAR_FANG, CORE, FOX_HIDE, FOX_FANG, MOON_FANG, STONE_PLATE, FLAME_TAIL, ESSENCE }
 
 const NAMES := ["Шкура волка", "Клык волка", "Шкура медведя", "Клык медведя", "Ядро зверя",
-	"Шкура лисицы", "Клык лисицы"]
+	"Шкура лисицы", "Клык лисицы", "Лунный клык повелителя", "Пластина горного панциря", "Хвост лисьего пламени", "Эссенция повелителя"]
 const LEGACY_STACK_SIZE := Item.CORE + 1
 
 static func empty() -> PackedInt32Array:
@@ -15,7 +15,7 @@ static func empty() -> PackedInt32Array:
 	return items
 
 static func restore_stack(value: Variant) -> Variant:
-	if not value is PackedInt32Array or value.size() not in [LEGACY_STACK_SIZE, NAMES.size()]:
+	if not value is PackedInt32Array or value.size() not in [LEGACY_STACK_SIZE, Item.MOON_FANG, NAMES.size()]:
 		return null
 	for count: int in value:
 		if count < 0:

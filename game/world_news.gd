@@ -20,7 +20,7 @@ var unread := false
 
 # A report in the chronicle can change while a town still knows the old story.
 # Only first-hand local reports go out, so a return trip never refreshes a rumor.
-var local_people := [{}, {}, {}]
+var local_people := []
 var carried := {}
 var received := {}
 # Each town knows individual freight roads. Index 0 holds unspecific legacy warnings.
@@ -28,6 +28,7 @@ var warnings := []
 
 func _init() -> void:
 	for city in Town.CITY_NAMES.size():
+		local_people.append({})
 		warnings.append(empty_warnings())
 
 static func empty_warnings() -> PackedFloat64Array:
@@ -60,17 +61,21 @@ func depart(id: int, city: int, now: float, since: float, quote: Dictionary, bed
 	carried[id] = {"origin": city, "at": now, "carrier": id, "personal": personal,
 		"public": latest, "quote": quote, "beds": beds, "warning": warnings[city].duplicate()}
 
-func arrive(id: int, city: int, since: float) -> void:
+static func fresh(packet: Dictionary, since: float) -> bool:
+	return not packet.is_empty() and packet.get("delivered",packet.at) >= since
+
+func arrive(id: int, city: int, since: float, now := -1.0) -> void:
 	if not carried.has(id):
 		return
 	var packet: Dictionary = carried[id]
 	carried.erase(id)
 	for route in Town.CITY_NAMES.size():
 		warnings[city][route] = maxf(warnings[city][route], packet.warning[route])
-	if packet.origin == city or packet.at < since:
+	if packet.origin == city or (now < 0 and packet.at < since):
 		return
 	var key := Vector2i(city, packet.origin)
 	if not received.has(key) or packet.at > received[key].at:
+		packet.delivered = maxf(now,packet.at)
 		received[key] = packet
 
 func latest(city: int, origin: int) -> Dictionary:
@@ -78,7 +83,7 @@ func latest(city: int, origin: int) -> Dictionary:
 
 func delivered_quote(since: float, origin := 1) -> Dictionary:
 	var packet := latest(0, origin)
-	return packet.quote if not packet.is_empty() and packet.at >= since else {}
+	return packet.quote if fresh(packet,since) else {}
 
 func tavern(city: int, people: Array, since: float, prices := {}, warning := "") -> String:
 	# Keep each source independent. A faster road cannot suppress a slower one.
@@ -87,7 +92,7 @@ func tavern(city: int, people: Array, since: float, prices := {}, warning := "")
 	var sources := [city]
 	for origin in Town.CITY_NAMES.size():
 		var packet := latest(city, origin)
-		if packet.is_empty() or packet.at < since:
+		if not fresh(packet,since):
 			continue
 		sources.append(origin)
 		reports[origin] = packet.public
@@ -98,7 +103,7 @@ func tavern(city: int, people: Array, since: float, prices := {}, warning := "")
 	var neighbors := {}
 	for id in known:
 		var item: Dictionary = known[id]
-		if item.at < since:
+		if item.city == city and item.at < since:
 			continue
 		if people[id].memory.visits > 0:
 			if item.number > familiar.get("number", 0):
@@ -113,7 +118,7 @@ func tavern(city: int, people: Array, since: float, prices := {}, warning := "")
 		if familiar.get("city") == origin:
 			stories.append(familiar.text)
 		var report: Dictionary = reports[origin]
-		if report.is_empty() or report.at < since:
+		if report.is_empty() or (origin == city and report.at < since):
 			report = neighbors.get(origin, {})
 		if not report.is_empty():
 			stories.append(report.text)
@@ -213,7 +218,7 @@ func restore_state(data: Variant, people: Array, now: float, meditating: bool, a
 	data = data.duplicate(true)
 	if data.warnings is PackedFloat64Array:
 		data.warnings = Array(data.warnings)
-	if data.local_people.size() == 2 and data.warnings.size() == 2:
+	if Town.Roster.CITY_COUNT == 3 and data.local_people.size() == 2 and data.warnings.size() == 2:
 		data.local_people.append({})
 		data.warnings.append(0.0)
 	if data.warnings.size() != Town.CITY_NAMES.size():
@@ -232,6 +237,9 @@ func restore_state(data: Variant, people: Array, now: float, meditating: bool, a
 	for key in data.received:
 		var packet: Variant = data.received[key]
 		if not valid_packet(packet, population, now) or not (key is int or key is Vector2i):
+			return false
+		var delivered: Variant = packet.get("delivered",packet.at)
+		if not delivered is float or not is_finite(delivered) or delivered < packet.at or delivered > now:
 			return false
 		var city: int = key if key is int else key.x
 		if city < 0 or city >= Town.CITY_NAMES.size() or city == packet.origin:
@@ -283,11 +291,18 @@ func valid_packet(packet: Variant, population: int, now: float) -> bool:
 		return false
 	if quote.is_empty():
 		return true
-	if not Freight.valid(quote):
+	if quote.has("guild"):
+		var ad: Variant = quote.guild
+		if not ad is Dictionary or not ad.get("available") is bool or not ad.get("profit") is int:
+			return false
+		for field in ["units","budget","paid"]:
+			if not ad.get(field) is int or ad[field]<0 or ad[field]>2147483647:
+				return false
+	if not Freight.valid(quote) or not preload("res://city_specialties.gd").valid_quote(packet.origin,quote):
 		return false
 	if packet.origin == 0:
 		return quote.has("herb_bids") and not quote.has("price") and not quote.has("bids")
-	if not quote.get("price") is int or quote.price < 1 or not quote.get("bids") is PackedInt32Array or quote.bids.size() > Market.FREIGHT_BATCH:
+	if not quote.get("price") is int or quote.price < 1 or not quote.get("bids") is PackedInt32Array or quote.bids.size() > Market.IMPORT_LIMIT:
 		return false
 	for bid in quote.bids:
 		if bid <= 0 or bid > quote.price:

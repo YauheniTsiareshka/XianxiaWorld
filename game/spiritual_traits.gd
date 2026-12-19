@@ -5,11 +5,11 @@ enum Gift { DILIGENCE, DEXTERITY }
 
 const ROOTS := ["Металл", "Лёд", "Вода"]
 const GIFTS := ["Усердие", "Сноровка"]
-# Qi, Ice, Water, Fire, Steel, Vine, both alchemy manuals, Star, Crimson.
+# Qi, Ice, Water, Fire, Steel, Vine, both alchemy manuals, Star, Crimson, both forging manuals, Frost, Eclipse, Pact.
 const AFFINITY := [
-	[20, 0, 0, 0, 20, 0, 10, 10, 0, 20],
-	[0, 20, 0, 0, 0, 0, 0, 10, 20, 0],
-	[10, 10, 20, 10, 10, 10, 20, 20, 10, 10],
+	[20, 0, 0, 0, 20, 0, 10, 10, 0, 20, 20, 20, 0, 20, 10, 20, 10, 20, 0, 20, 0, 0],
+	[0, 20, 0, 0, 0, 0, 0, 10, 20, 0, 0, 10, 20, 0, 10, 0, 20, 0, 10, 10, 20, 20],
+	[10, 10, 20, 10, 10, 10, 20, 20, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 0, 10, 10],
 ]
 const GIFT_PERCENT := 10
 

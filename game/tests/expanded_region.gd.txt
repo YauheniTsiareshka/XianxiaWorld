@@ -1,0 +1,73 @@
+extends "res://tests/check_hundred_days.gd"
+
+const Roster = Sim.Town.Roster
+const F = Sim.Factions
+
+func run() -> void:
+	sim.load_map(JSON.parse_string(JSON.stringify(Generator.generate(41723))))
+	var s := sim.society
+	var town := sim.town
+	check(Roster.CITY_COUNT == 5 and Roster.SECT_COUNT == 3, "Run this fixture with check_expanded_roster.ps1")
+	if failed:
+		quit(1)
+		return
+	var last := Roster.CITY_COUNT - 1
+	var school := Roster.COUNT - 1
+	check(town.city_areas.size() == Roster.CITY_COUNT and town.roads.size() == Roster.CITY_COUNT * (Roster.CITY_COUNT - 1) / 2, "All city pairs")
+	check(F.BRANCHES == Roster.CITY_COUNT and F.CRIMSON == Roster.CITY_COUNT + 1 and not s.factions.enemies(school,F.CRIMSON),"Independent identities")
+	for city in Roster.CITY_COUNT:
+		check(town.city_at(town.portals[city]) == city, "Portal inside city")
+		check(s.portals.on_duty(city,0) != null and s.portals.on_duty(city,1) != null,"Both shifts")
+		for other in city:
+			var route := town.road(city,other)
+			check(route[0] == town.portals[city] and route[-1] == town.portals[other],"Road endpoints")
+			check(s.portals.fare(city,other) > 0 and s.portals.fare(city,other) == s.portals.fare(other,city),"Fare")
+		for role in [&"lord",&"alchemist",&"smith"]:
+			check(s.office_holder(city,role) != null,"City staff")
+		check(s.market.artisans[city] != null and s.business_keeper(city,1) != null,"Trading post")
+		check(s.factions.enemies(city,F.CRIMSON),"Hostile city")
+	for side in Roster.sect_ids:
+		check(s.Pharmacy.brewer(s,side) != null and s.Pharmacy.head(s,side) != null,"Sect offices")
+		check(s.smithies.smith(s,side) != null and s.economy.books[side].silver > 0,"Sect economy")
+	for side in Roster.COUNT:
+		check(F.of(s.smithies.smith(s,side)) == side,"Smith membership")
+		check(s.mines.stock[side].size() == 5,"Ore grades")
+	s.business_cash(last)[1] += 13
+	check(s.business_cash(last)[1] != s.business_cash(2)[1],"Independent tills")
+	s.mines.stock[school][0] = 3
+	check(s.mines.stock[F.BRANCHES][0] == 0,"Same mine, different stocks")
+	# Both schools teach Vine. The choice of instructor must survive a save.
+	var head := s.Pharmacy.head(s,school)
+	sim.hero_point = head.point
+	check(sim.request_admission(head,Sim.Cultivation.VINE),"Apply at new school")
+	sim.hero_point = Roster.court(school)
+	sim.toggle_hero_meditation()
+	sim.advance(8.0)
+	check(sim.admission.joined and s.factions.hero == school and not sim.admission.three_branches_member(),"Hero joins correct school")
+	var applicant := s.new_traveler(Roster.court(school))
+	applicant.task = &"idle"
+	s.add_person(applicant)
+	check(s.apply_to_sect(applicant,Sim.Cultivation.VINE,school),"Apply as NPC")
+	s.advance_applicant(applicant,8.0)
+	check(applicant.admission.joined and F.of(applicant) == school and applicant.merits != null,"NPC joins correct school")
+	sim.hero_point = head.point
+	s.pharmacy.balances[school] = 15
+	check(sim.redeem_medicine(head,0) and sim.merit_balance() == 0 and s.pharmacy.crimson_merits == 0,"Spend own merits")
+	s.factions.set_war(school,last,true)
+	s.news.report("Проверка",sim.elapsed,last,0)
+	var saved := sim.save_state()
+	check(sim.restore_state(saved),"Load expanded world")
+	s = sim.society
+	check(sim.admission.side() == school and s.factions.hero == school and F.of(s.all_people.back()) == school, "Membership persists")
+	check(s.factions.enemies(school,last) and s.news.local_people[last].has(0),"War and local news")
+	check(s.business_cash(last)[1] != s.business_cash(2)[1] and s.mines.stock[school][0] == 3,"Account ownership")
+	var bad := s.factions.save_state()
+	bad.roster.reverse()
+	check(not s.factions.restore(bad),"Reject swapped IDs")
+	for tick in 1200:
+		sim.advance(STEP)
+	check(sim.restore_state(sim.save_state()),"Reload after ten days")
+	check(sim.merit_balance() == 20 and sim.society.pharmacy.crimson_merits == 0,"Independent daily allowance")
+	if not failed:
+		print("PASS: expanded region, cities=", Roster.CITY_COUNT," sects=",Roster.SECT_COUNT," day=",sim.society.last_day)
+	quit(1 if failed else 0)

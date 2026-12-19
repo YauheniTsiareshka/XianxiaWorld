@@ -1,0 +1,5 @@
+extends RefCounted
+
+const Base = preload("res://default_settlements.gd")
+const CITIES := [Base.CITIES[0], Base.CITIES[1]]
+const SECTS := [Base.SECTS[0]]

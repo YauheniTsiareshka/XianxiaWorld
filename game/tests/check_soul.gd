@@ -42,7 +42,7 @@ func test_growth() -> void:
 		c.breakthrough = 100
 		c.pills[2] = 1
 		check(c.attempt_breakthrough(0.1, 0.9) == C.Transition.SUCCEEDED and c.rank == 31 and c.max_qi() == 160000, "Soul breakthrough")
-		c.practice(500, 1)
+		c.practice(1000, 1)
 		check(c.rank == 40 and c.needs_higher_manual() and not c.can_break_through(false), "Transformation needs another book")
 	check(C.new(50).max_qi() == 430400 and C.new(50).attack() == 55400 and C.new(50).absorption() == 33680, "Fifth stage")
 	c = C.new(40)
@@ -64,8 +64,8 @@ func test_alchemy(sim: Sim) -> void:
 	check(sim.buy_alchemy(0, 0) and not sim.buy_alchemy(0, 0), "Purchase one recipe")
 	check(c.attack() == 150 and c.absorption() == 46 and c.knowledge_bonus_percent() == 1 and c.movement_bonus_percent() == 0.5, "Base passives")
 	check(C.ability_id(C.ALCHEMY, 0) < 0 and C.ability_id(C.SOUL_ALCHEMY, 1) < 0, "No combat spells")
-	check(c.alchemy.chance(0, 1) == 63 and c.alchemy.chance(0, 2) == 65, "Manual influences chance")
-	check(not c.alchemy.attempt(0, 1, 63) and c.alchemy.experience == 0, "Failure gives no experience")
+	check(c.alchemy.skill == 0 and c.alchemy.chance(0, 1) == 62 and c.alchemy.chance(0, 2) == 64, "Manual influences chance")
+	check(not c.alchemy.attempt(0, 1, 62) and c.alchemy.experience == 0, "Failure gives no experience")
 	var ui := Scroll.new()
 	ui.simulation = sim
 	root.add_child(ui)
@@ -77,11 +77,11 @@ func test_alchemy(sim: Sim) -> void:
 	for roll in [false, true, true, true]:
 		var probe := RandomNumberGenerator.new()
 		probe.state = sim.rng.state
-		while (probe.randi_range(0, 99) < 63) != roll:
+		while (probe.randi_range(0, 99) < 62) != roll:
 			sim.rng.randi()
 			probe.state = sim.rng.state
 		check(sim.brew_pill(0) == roll, "Attempt uses correct roll")
-	check(sim.herbs[0] == 2 and sim.herbs[2] == 1 and c.alchemy.skill == 2 and c.alchemy.chance(0, 1) == 64, "Costs and successful experience")
+	check(sim.herbs[0] == 2 and sim.herbs[2] == 1 and c.alchemy.skill == 1 and c.alchemy.chance(0, 1) == 63, "Costs and successful experience")
 	c.learn_manual(C.SOUL_ALCHEMY)
 	c.select_manual(C.SOUL_ALCHEMY)
 	check(c.attack() == 210 and c.absorption() == 58 and is_equal_approx(c.knowledge_bonus_percent(), 2.2) and is_equal_approx(c.movement_bonus_percent(), 1.1), "Stacked advanced alchemy")
@@ -94,7 +94,7 @@ func test_alchemy(sim: Sim) -> void:
 	sim.spirit_herbs = PackedInt32Array([1, 1])
 	ui.select_recipe(7)
 	ui.brew_button.pressed.emit()
-	check(c.pills[2] == 1 and sim.ingredients().count(0) == 7, "Grade IV recipe")
+	check(c.pills[2] == 1 and sim.ingredients().count(0) == C.Alchemy.MATERIALS.size(), "Grade IV recipe")
 	ui.free()
 	var restored := C.new()
 	check(restored.restore_state(c.save_state()) and restored.alchemy.knows(7) and restored.alchemy.skill == 100, "Alchemy save")
@@ -125,7 +125,12 @@ func test_search(sim: Sim) -> void:
 	for city in 3:
 		var lord := society.office_holder(city, &"lord")
 		lord.cultivation = C.new(30)
-		var site := 1 if city == 1 else 0
+		# Each town now has a local spring. The old northern waterfall is
+		# more than a day's walk from the relocated Black Crane.
+		var site := 0
+		for i in Mountains.SPRING_COUNT:
+			if lord.point.distance_squared_to(Mountains.SPOTS[i]) < lord.point.distance_squared_to(Mountains.SPOTS[site]):
+				site = i
 		sites.searched[site] = -1
 		while posmod(hash(Vector3i(sites.star_seed, day, site)), 100) >= 5:
 			sites.star_seed += 1

@@ -33,7 +33,7 @@ func layout() -> void:
 		if p.office in Village.STAFF:
 			check(p.home_city == -1 and sim.is_regional_land(p.point), "Independent, walkable village")
 	var road := PackedVector2Array(Town.VILLAGE_ROAD)
-	road.append(sim.town.gates[CITY][1])
+	road.append(sim.town.road_gate(CITY))
 	var length := 0.0
 	for i in range(1, road.size()):
 		var a := road[i - 1]
@@ -45,7 +45,7 @@ func layout() -> void:
 			if not sim.is_regional_land(point) or not sim.town.has_landscape(point) or not sim.town.paved_at(point):
 				check(false, "Trail gap at " + str(point))
 				break
-	check(length > 2000 and length < 3000, "Village distance")
+	check(length > 6000 and length < 7000 and absf(length - sim.town.village_km() * 1000) < 0.1, "Village distance")
 	print("Road ", roundi(length), " m")
 
 func shared_harvest() -> void:
@@ -123,14 +123,14 @@ func guest() -> void:
 	check(guest.task == &"village_buyer" and guest.path.has(Town.VILLAGE_ROAD[2]), "Price-driven trip to village")
 	v.stock = PackedInt32Array([0, 4, 4])
 	s.index_gate_traffic()
-	for i in 550:
+	for i in ceili(s.town.village_km() * 1000.0 / (5.0 * s.Resident.SPEED)) + 100:
 		s.move_person(guest, 5.0)
 		s.decide(guest, 0, 12.0)
 		if guest.task == &"village_sale":
 			break
 	check(guest.silver == 728 and Freight.cargo(guest) == 8 and v.stock[1] + v.stock[2] == 0, "Actual pickup")
 	s.market.funds[CITY] = 0
-	for i in 550:
+	for i in ceili(s.town.village_km() * 1000.0 / (5.0 * s.Resident.SPEED)) + 100:
 		s.move_person(guest, 5.0)
 		s.decide(guest, 0, 12.0)
 		if guest.task == &"idle":
@@ -152,14 +152,17 @@ func round_trip() -> void:
 	check(trader.point == pos and trader.silver == 248 and s.village.treasury == cash and Freight.cargo(trader) == 8, "No lost or duplicate load")
 	var worker := s.office_holder(-1, &"herb_grower")
 	worker.silver = 120
-	for i in 560:
+	# Only the carrier advances in this part of the test. Avoid a fixed crowd at the gate.
+	s.body_cells.clear()
+	s.index_body(trader)
+	for i in ceili(s.town.village_km() * 1000.0 / (5.0 * s.Resident.SPEED)) + 100:
 		s.move_person(trader, 5.0)
 		s.decide(trader, 0, 12.0)
 		if trader.task == &"village_home":
 			break
 	check(s.village.shipped == 8 and trader.scrolls[0] == 1 and Freight.cargo(trader) == 0, "Sale at alchemist, book bought on return")
 	check(s.town.city_at(trader.point) == CITY, "Reached the city")
-	for i in 560:
+	for i in ceili(s.town.village_km() * 1000.0 / (5.0 * s.Resident.SPEED)) + 100:
 		s.move_person(trader, 5.0)
 		s.decide(trader, 0, 12.0)
 		if trader.task == &"village":

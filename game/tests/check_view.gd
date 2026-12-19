@@ -64,6 +64,17 @@ func run() -> void:
 	if startup == null or startup.center != Vector2(24672, 85661):
 		fail("The game must open the selected shore at 24.672 / 85.661 km.")
 		return
+	tap_key(KEY_P)
+	var now:float=view.simulation.elapsed
+	view._physics_process(1.0)
+	if not startup.path_panel.visible or view.simulation.elapsed!=now:
+		fail("Open path panel with P and pause while reading")
+		return
+	startup.path_panel.pages[1].pressed.emit()
+	tap_key(KEY_ESCAPE)
+	if startup.path_panel.visible or startup.path_panel.page!=1:
+		fail("Switch to factions then close with Escape")
+		return
 	var daylight_failure := check_daylight(startup)
 	if not daylight_failure.is_empty():
 		fail(daylight_failure)
@@ -96,14 +107,14 @@ func run() -> void:
 			buildings += 1
 		if child.is_in_group("travel_gates") and child is Sprite2D and child.texture != null:
 			travel_gates += 1
-	if buildings != 24 or trees < 1900:
-		fail("The scene must provide three towns, two pagodas, five village buildings and the expanded forest.")
+	if buildings != startup.town.buildings.size() or buildings < 24 or trees < 1900:
+		fail("The scene must render every building in the regional roster and the expanded forest.")
 		return
 	if startup.town.trees.any(func(tree): return startup.terrain.river_at(tree.foot, 1.35)):
 		fail("The expanded forest must leave both channels and their banks clear.")
 		return
-	if travel_gates != 3 or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
-		fail("All three portals, human remains and animal dens must load their new sprites.")
+	if travel_gates != startup.town.portals.size() or startup.field_markers.body_art == null or startup.field_markers.den_art == null:
+		fail("All portals, human remains and animal dens must load their new sprites.")
 		return
 	var herb_icons := {}
 	for item: Dictionary in startup.character_panel.scroll.bag_items:
@@ -113,10 +124,16 @@ func run() -> void:
 		fail("All four herbs must have distinct backpack icons.")
 		return
 	var scroll = startup.character_panel.scroll
+	var ore_icons := {}
 	var material_icons := {}
 	for item: Dictionary in scroll.bag_items:
 		if item.kind == "beast_material" and item.icon != null:
 			material_icons[item.icon.get_image().get_data()] = true
+		if item.kind == "ore" and item.icon != null:
+			ore_icons[item.icon.get_image().get_data()] = true
+	if ore_icons.size() != startup.simulation.Mines.NAMES.size():
+		fail("Every ore grade must have a distinct backpack icon.")
+		return
 	if material_icons.size() != 7 or scroll.bag_slots.size() < scroll.bag_items.size():
 		fail("The backpack must have room and distinct icons for all seven beast materials.")
 		return
@@ -236,6 +253,37 @@ func run() -> void:
 	if detail == null or detail.loaded_cells == 0 or detail.ground.get_used_cells().size() != detail.loaded_cells:
 		fail("Opening a region must fill its local TileMapLayer from the saved continent.")
 		return
+	var atlas = detail.winter_view
+	var winter = view.simulation.provinces[WorldData.WINTER_REGION]
+	var winter_population := 0
+	for account in winter.accounts:
+		winter_population += account.living
+	if not atlas.visible or not atlas.atlas or not detail.map_button.visible or atlas.province != winter \
+			or winter_population <= 0 or atlas.province.population != winter_population:
+		fail("Opening winter through the continent shows the populated atlas")
+		return
+	var before: Vector2 = view.simulation.hero_point
+	await process_frame
+	var point: Vector2 = atlas.province.land.sites[1].point
+	click.position = atlas.project(point)
+	atlas._gui_input(click)
+	await process_frame
+	if atlas.atlas or detail.center != point or view.simulation.hero_point != before or detail.hero.visible:
+		fail("Inspecting Silver Peak moves only the camera")
+		return
+	var seen := {}
+	for node in atlas.province.ecology.nodes:
+		if seen.has(node.kind):
+			continue
+		seen[node.kind]=true
+		atlas.focused.emit(node.point)
+		await process_frame
+	atlas.focused.emit(point)
+	detail.toggle_survey_map()
+	if not atlas.atlas:
+		fail("Reopen the winter atlas from the terrain")
+		return
+	detail.toggle_survey_map()
 	var initial_scale: float = detail.ground.scale.x
 	camera_failure = check_fixed_scale(detail)
 	if not camera_failure.is_empty():
@@ -331,8 +379,8 @@ func check_floating_windows(view: Control, layout_path: String) -> String:
 	if journal == null or not journal.visible:
 		return "The attributes launcher must open the Wanderer's Scroll."
 	var scroll = panel.scroll
-	if scroll.page_buttons.size() != 5 or scroll.current_page != 0:
-		return "The scroll must open at Attributes and expose all five pages."
+	if scroll.page_buttons.size() != 6 or scroll.current_page != 0:
+		return "The scroll must open at Attributes and expose all six pages."
 	dock.backpack.pressed.emit()
 	await process_frame
 	await process_frame
@@ -423,6 +471,45 @@ func check_first_manual(view: Control) -> String:
 		return "The first manual level must display the passive movement bonus."
 	if not scroll.technique_detail.text.contains("Очистка 50%"):
 		return "The first manual must state its purification efficiency."
+	scroll.page_buttons[scroll.Page.EQUIPMENT].pressed.emit()
+	if scroll.gear_add.disabled or not scroll.forge.visible or scroll.gear_selected != 0:
+		return "Equipment must offer the first flying sword after learning."
+	scroll.gear_add.pressed.emit()
+	await process_frame
+	if hero.gear.swords != 1 or not scroll.gear_remove.visible or not scroll.equipment_status.text.contains("10 / 10"):
+		return "Equipping must refresh consciousness and controls."
+	scroll.gear_remove.pressed.emit()
+	scroll.gear_buttons[Cultivation.Equipment.JADE].pressed.emit()
+	if hero.gear.swords != 0 or scroll.forge.visible or scroll.gear_add.disabled:
+		return "Removing the sword and selecting a relic must hide forging."
+	scroll.gear_buttons[0].pressed.emit()
+	sim.beast_materials = BeastLoot.drops("wolf",1)
+	sim.beast_materials[BeastLoot.Item.FOX_HIDE] += 1
+	sim.ore[0] = 2
+	scroll.refresh()
+	if not scroll.forge.disabled or not scroll.gear_detail.text.contains("Успех · 0%"):
+		return "Learning a forging technique is required."
+	hero.learn_manual(Cultivation.FORGING)
+	scroll.refresh()
+	if not scroll.gear_detail.text.contains("Успех · 63%"):
+		return "Beginner crafting odds must match the roll."
+	hero.forging.skill = 100
+	for id in [Cultivation.Equipment.FEATHER,Cultivation.Equipment.CRANE]:
+		scroll.gear_buttons[id].pressed.emit()
+		if not scroll.forge.visible or scroll.forge.disabled or not scroll.gear_buttons[id].visible:
+			return "Both local recipes must be available on the equipment page."
+		scroll.forge.pressed.emit()
+		scroll.gear_add.pressed.emit()
+		await process_frame
+		if hero.gear.worn[id] != 1:
+			return "Creating and equipping a Crane item failed."
+	if not scroll.equipment_status.text.contains("10 / 21"):
+		return "The feather must expand consciousness for active artifacts."
+	scroll.gear_remove.pressed.emit()
+	scroll.gear_buttons[Cultivation.Equipment.FEATHER].pressed.emit()
+	scroll.gear_remove.pressed.emit()
+	hero.manual_levels[Cultivation.FORGING] = 0
+	hero.forging.skill = 1
 	tap_key(KEY_B)
 	sim.silver = 73
 	detail.refresh_character()
@@ -803,10 +890,13 @@ func check_background_simulation(view: Control) -> String:
 	sim.beast_materials[BeastLoot.Item.FOX_HIDE] = 1
 	var wallet: int = sim.silver
 	tap_key(KEY_E)
-	tap_key(KEY_2)
+	tap_key(KEY_1 + store.conversation.choices.size())
 	var panel = store.character_panel
-	if not panel.trading_post.visible or panel.trade_buttons.size() != 6:
+	if not panel.trading_post.visible or panel.trade_buttons.size() != Market.HUNT_PRICES.size():
 		return "The trading post keeper must open the list of hunting materials from conversation."
+	for item in [BeastLoot.Item.MOON_FANG,BeastLoot.Item.STONE_PLATE,BeastLoot.Item.FLAME_TAIL,BeastLoot.Item.ESSENCE]:
+		if not panel.trade_buttons.has(item) or not panel.trade_buttons[item].text.contains(BeastLoot.NAMES[item]):
+			return "Missing lord trophy at trading post."
 	var hide_button: Button = panel.trade_buttons[BeastLoot.Item.WOLF_HIDE]
 	if hide_button.disabled or not hide_button.text.contains("40"):
 		return "A wolf hide must show the unit sale price and be sellable."
@@ -819,7 +909,46 @@ func check_background_simulation(view: Control) -> String:
 	fox_hide_button.pressed.emit()
 	if not fox_hide_button.disabled or sim.silver != wallet + 90:
 		return "The trading post must pay for a fox hide and refresh its inventory."
+	sim.ore[0] = 1
+	var bid: int = sim.society.mines.bid(0,0)
+	panel.open_ore_market()
+	if not panel.scroll.ore_panel.visible or panel.scroll.sell_ore.disabled:
+		return "The trading post should show the iron offer."
+	panel.scroll.sell_ore.pressed.emit()
+	if sim.ore[0] != 0 or sim.silver != wallet+90+bid or not panel.scroll.sell_ore.disabled:
+		return "Trading ore should update the wallet, stock and buttons."
 	tap_key(KEY_ESCAPE)
+	var blacksmith = sim.society.office_holder(0,&"smith")
+	store.hero_position = blacksmith.point
+	sim.hero_point = blacksmith.point
+	store.center = blacksmith.point
+	store.rebuild()
+	tap_key(KEY_E)
+	if not store.conversation.visible or store.conversation.resident != blacksmith:
+		return "The smith must have a separate, reachable counter."
+	tap_key(KEY_1)
+	if not panel.journal.visible or not panel.scroll.smith_name.text.contains(blacksmith.person_name):
+		return "Talking to the smith must open that artisan's shop."
+	var before_smith: int = sim.silver
+	sim.silver = 360
+	panel.refresh()
+	if panel.scroll.smith_buy.disabled or not panel.scroll.smith_order.disabled:
+		return "A ready-made sword needs silver only. Custom work needs materials."
+	panel.scroll.smith_buy.pressed.emit()
+	if not panel.scroll.smith_buy.disabled or sim.silver != 180 or not panel.scroll.ore_info.text.contains("Железная руда ×1"):
+		return "A purchase must empty the shelf and show the outstanding order."
+	sim.silver = before_smith
+	tap_key(KEY_ESCAPE)
+	store.hero_position = sim.Mines.POINTS[0]
+	sim.hero_point = store.hero_position
+	store.center = store.hero_position
+	store.rebuild()
+	tap_key(KEY_E)
+	if sim.mining_site != 0:
+		return "Use the mine entrance with E."
+	tap_key(KEY_E)
+	if sim.mining_site != -1:
+		return "Second E should cancel extraction."
 	store.hero_position = sim.society.office_holder(1, &"alchemist").point
 	sim.hero_point = store.hero_position
 	store.center = store.hero_position
@@ -828,10 +957,10 @@ func check_background_simulation(view: Control) -> String:
 	tap_key(KEY_2)
 	if not panel.supplies.visible:
 		return "The alchemist must offer manuals and pills through conversation."
-	var black_paving := Vector2i(24691, 84594) - Vector2i(store.painted_tiles.position)
+	var black_paving := Vector2i(sim.town.BLACK_PORTAL) + Vector2i(19,-6) - Vector2i(store.painted_tiles.position)
 	if store.ground.get_cell_source_id(black_paving) != TileArt.COBBLESTONE_SOURCE:
 		return "Black Crane's courtyard must be covered by the new stone tile atlas."
-	var black_yard := Vector2i(24695, 84594) - Vector2i(store.painted_tiles.position)
+	var black_yard := black_paving + Vector2i(4,0)
 	if store.ground.get_cell_atlas_coords(black_paving).y < TileArt.TEXTURE_PERIOD or store.ground.get_cell_atlas_coords(black_yard).y >= TileArt.TEXTURE_PERIOD:
 		return "The Black Crane shop path must be distinct from the neighboring courtyard."
 	if not panel.core_pill_button.visible or not panel.core_pill_button.disabled:
@@ -841,9 +970,17 @@ func check_background_simulation(view: Control) -> String:
 	panel.refresh()
 	if panel.core_pill_button.disabled:
 		return "Having a beast core and a rare lotus must unlock the commission button."
+	var artisan = sim.market.artisans[1]
+	var preview := Cultivation.Alchemy.new()
+	if not preview.restore(artisan.alchemy.save_state()):
+		return "Cannot preview the commission."
+	var odds := preview.chance(6,artisan.alchemy_level())
+	if not panel.core_recipe.text.contains("успех %d%%" % odds):
+		return "The commission must display the actual artisan's chance."
+	var success := preview.shop_batch(6,artisan.alchemy_level(),1)
 	panel.core_pill_button.pressed.emit()
-	if hero.pills[Market.CORE_PILL_INDEX] != 1 or not panel.core_pill_button.disabled:
-		return "The alchemist must deliver one pill and consume both inputs."
+	if hero.pills[Market.CORE_PILL_INDEX] != int(success) or not panel.core_pill_button.disabled or sim.herbs[Market.CORE_LOTUS] != 0 or sim.beast_materials[BeastLoot.Item.CORE] != 0:
+		return "The alchemist must roll the commission and consume both inputs."
 	hero.pills[Market.CORE_PILL_INDEX] = 0
 	if not panel.offer_labels[Market.INSIGHT_OFFER].text.contains("+30"):
 		return "The shop must show the current knowledge per pill."
@@ -857,6 +994,11 @@ func check_background_simulation(view: Control) -> String:
 	var scroll = panel.scroll
 	if scroll.current_page != 1 or not panel.supplies.visible or sim.scrolls[1] != 1 or sim.silver != 200:
 		return "Buying a manual must deduct silver and put the manual in the backpack."
+	for slot in scroll.occupied_slots.size():
+		var item: Dictionary = scroll.bag_items[scroll.occupied_slots[slot]]
+		if item.kind=="manual" and item.index==1:
+			scroll.bag_slots[slot].pressed.emit()
+			break
 	scroll.bag_action.pressed.emit()
 	if sim.scrolls[1] != 0 or hero.manual_levels[1] != 1:
 		return "The backpack must consume the scroll and teach the manual."
@@ -1066,6 +1208,17 @@ func check_city(view: Control) -> String:
 	view.tile_pixels = 8.0
 	view.rebuild()
 	var before: Vector2 = walker.point
+	# Keep scripted routes under test. A merchant may otherwise hire the walker
+	# as a caravan escort and take them outside the city mid-assertion.
+	var society = view.simulation.society
+	var original_factions := {}
+	for resident in roaming:
+		if resident.task in society.Mines.TASKS:
+			society.Mines.release(resident,0)
+		if resident.task == &"escort":
+			society.release_escort(society.escorts.find_key(resident))
+		original_factions[resident] = resident.faction
+		resident.faction = StringName(city.CITY_NAMES[0])
 	for step in 1200:
 		var positions := {}
 		for resident in roaming:
@@ -1091,6 +1244,7 @@ func check_city(view: Control) -> String:
 		if step == 59 and walker.point.distance_to(before) < 0.5:
 			return "Townsfolk must walk while the hero is idle."
 	for resident in roaming:
+		resident.faction = original_factions[resident]
 		if roaming[resident].size() != resident.route.size():
 			return "A roaming resident must visit every stop on their route: %s (%s → %s)" % [resident.person_name, resident.point, resident.route[resident.next_stop]]
 		if walk_art[resident].size() < 7:
@@ -1182,7 +1336,13 @@ func check_town_dialogue(view: Control) -> String:
 		view.hero_position = approach
 		view.center = approach
 		view.rebuild()
-		tap_key(KEY_E)
+		# Guards patrol among harvestable plants. E gathers each nearby herb before dialogue.
+		for plant in view.simulation.society.plants.filter(func(p): return p.ripe and approach.distance_to(p.point) <= view.simulation.REACH):
+			tap_key(KEY_E)
+			if view.conversation.visible:
+				break
+		if not view.conversation.visible:
+			tap_key(KEY_E)
 		var question: String = view.conversation.line.text.to_lower()
 		if not view.conversation.visible or not question.contains("кто") or not question.contains("зачем"):
 			return "Each guard must ask who the player is and why they came. %s at %s, hero at %s, dialogue %s." % [resident.person_name, resident.point, view.hero_position, question]
@@ -1286,7 +1446,8 @@ func check_daylight(detail: Control) -> String:
 func check_world_lights(detail: Control) -> String:
 	var sim = detail.simulation
 	var lanterns := get_nodes_in_group(&"street_lanterns")
-	var count_by_city := PackedInt32Array([0, 0, 0])
+	var count_by_city := PackedInt32Array()
+	count_by_city.resize(detail.town.portals.size())
 	for lantern in lanterns:
 		var point: Vector2 = detail.scenery_origin + lantern.position
 		var city: int = detail.town.city_at(point)
@@ -1298,7 +1459,7 @@ func check_world_lights(detail: Control) -> String:
 		var light_mask: int = lantern.light.range_item_cull_mask
 		if (light_mask & detail.ground.light_mask) == 0 or (light_mask & detail.hero_status.light_mask) != 0:
 			return "Street lanterns must illuminate the terrain and leave the HUD readable."
-	if mini(mini(count_by_city[0], count_by_city[1]), count_by_city[2]) < 8:
+	if Array(count_by_city).min() < 8:
 		return "All three Crane cities must have street lanterns."
 	var previous: float = sim.elapsed
 	sim.elapsed = 22.0 * sim.SECONDS_PER_DAY / 24.0

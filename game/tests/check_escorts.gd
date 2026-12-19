@@ -28,7 +28,7 @@ func run() -> void:
 			p.path.clear()
 			p.path_index = 0
 			p.merchant_destination = 0
-	sim.market.stock[0][ITEM] = 9
+
 	var old_save := {}
 	for i in 2:
 		var worker := s.new_traveler(sim.town.portals[0] + Vector2.UP * i)
@@ -44,6 +44,9 @@ func run() -> void:
 		sim.news.depart(id, city, sim.elapsed, 0.0, s.local_quote(city))
 		sim.news.arrive(id, 0, 0.0)
 		var client := clients[i]
+		# Each of the two contracts covers a fresh four-pill consignment.
+		sim.market.stock[0][ITEM] = Sim.Market.LOCAL_RESERVE + 4
+		client.horse = true
 		var wallet := client.silver
 		var plan := s.choose_trip(client)
 		check(plan.get("city") == city and plan.get("fee") == Sim.Society.ESCORT_FEE, "Independent destination and projected wage")
@@ -72,9 +75,12 @@ func run() -> void:
 	var one := s.all_people[a]
 	var two := s.all_people[b]
 	check(s.escorts[one].silver == first.silver and s.escorts[two].silver == second.silver, "No repeated wage")
+	# Exercise the successful delivery branch without rolling for random animal
+	# encounters. Reloading the snapshot restores combat for the loss cases.
+	sim.wildlife.set_combat(Callable(),sim.wildlife_target_position,sim.wildlife_hit_target,sim.wildlife_hit_city)
 	var together := false
 	var delivered := [false, false]
-	for second_elapsed in 1800:
+	for second_elapsed in 5000:
 		sim.advance(1.0)
 		if s.escorts.has(one) and s.escorts.has(two) and sim.town.city_at(one.point) == -1 and sim.town.city_at(two.point) == -1:
 			if one.point.distance_to(two.point) > 40 and one.point.distance_to(s.escorts[one].point) < 6 and two.point.distance_to(s.escorts[two].point) < 6:
@@ -96,7 +102,10 @@ func run() -> void:
 	s = sim.society
 	one = s.all_people[a]
 	two = s.all_people[b]
-	s.damage_person(s.escorts[one], 1000000.0)
+	var defender := s.escorts[one]
+	defender.point = one.point + Vector2.UP
+	check(s.intercept_beast(one,one.point,8.0) == defender,"The correct escort intercepts a beast")
+	sim.wildlife_hit_target(defender,1000000.0,one.point)
 	check(not s.escorts.has(one) and s.escorts[two].person_name == second.person_name, "Guard loss is local")
 	check(sim.restore_state(saved), "Reload for client death")
 	s = sim.society

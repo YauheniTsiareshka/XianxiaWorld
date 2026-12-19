@@ -36,6 +36,8 @@ const LOTUS_HEIGHT_METERS := 1.12
 const LOTUS_SHEET := "res://art/lotus-meditation.png"
 const LOTUS_SLOTS := {3: 1, 4: 2}
 const COMMON_LOTUS_SLOTS := {0: 0, 1: 1, 2: 2, 5: 3}
+const Transport = preload("res://road_transport.gd")
+const TravelVisual = preload("res://travel_visual.gd")
 const WALK_SPEED := 2.3
 const WALK_FPS := 8.0
 const FRAMES_PER_DIRECTION := 4
@@ -87,6 +89,7 @@ var scenery := Node2D.new()
 var scenery_origin := Vector2.ZERO
 var town: CoastalTown
 var town_props: Array[Node2D] = []
+var homestead_art: Array[AtlasTexture]
 var street_lanterns: Array[LightProp] = []
 var campfires: Dictionary[Vector2, LightProp] = {}
 var campfire_art: AtlasTexture
@@ -102,7 +105,21 @@ var field_markers := RegionOverlay.FieldMarkers.new()
 var wildlife_sprites := WildlifeSprites.new()
 var survey_map := RegionOverlay.SurveyMap.new()
 var minimap := preload("res://region_minimap.gd").new()
+var winter_view := preload("res://winter_view.gd").new()
 var map_button := Button.new()
+const YinPanel=preload("res://yin_panel.gd")
+var yin_panel:=YinPanel.new()
+const SpiritView = preload("res://spirit_expedition_view.gd")
+const PathPanel = preload("res://path_panel.gd")
+var path_panel := PathPanel.new()
+var path_button := Button.new()
+var travel_button := Button.new()
+var travel_dialog := ConfirmationDialog.new()
+var sand_button: Button
+var lake_button: Button
+var chosen_gate := Vector2.INF
+var abode_layer := Node2D.new()
+var spirit_layer := Node2D.new()
 var tree_art: Array[AtlasTexture] = []
 var landscape: Landscape
 var faded_props: Array[Sprite2D] = []
@@ -245,6 +262,7 @@ func _ready() -> void:
 	conversation.visibility_changed.connect(refresh_character)
 	conversation.supplies_requested.connect(open_supplies)
 	conversation.hunt_trade_requested.connect(open_hunt_trade)
+	conversation.smith_requested.connect(open_smith)
 	conversation.portal_used.connect(arrive_by_portal)
 	character_panel.simulation = simulation
 	character_panel.layout_preferences = layout
@@ -285,7 +303,259 @@ func _ready() -> void:
 	add_child(survey_map)
 	survey_map.visibility_changed.connect(refresh_character)
 	add_child(target_inspection)
+	travel_button.text = "Переходы · G"
+	travel_button.focus_mode = Control.FOCUS_NONE
+	travel_button.pressed.connect(show_crossing)
+	add_child(travel_button)
+	travel_dialog.title = "Между областями"
+	travel_dialog.cancel_button_text = "Закрыть"
+	travel_dialog.confirmed.connect(confirm_crossing)
+	sand_button=travel_dialog.add_button("В Алые Пески",true,"sands")
+	lake_button=travel_dialog.add_button("В Белозерье",true,"lake")
+	travel_dialog.custom_action.connect(func(action: StringName):
+		if action==&"lake":
+			travel_dialog.hide()
+			confirm_crossing(false,true)
+		if action==&"sands":
+			travel_dialog.hide()
+			confirm_crossing(true)
+	)
+	add_child(travel_dialog)
+	area.add_child(winter_view)
+	area.move_child(winter_view,scenery.get_index())
+	winter_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	winter_view.focused.connect(func(point: Vector2):
+		if not hero.visible:
+			center = point
+			rebuild())
+	area.add_child(spirit_layer)
+	spirit_layer.draw.connect(func():
+		if town != null and hero.visible:
+			SpiritView.paint(self)
+			YinPanel.paint(self))
+	area.add_child(abode_layer)
+	abode_layer.draw.connect(draw_abodes)
+	path_button.text="Путь · P"
+	path_button.tooltip_text="Обитель, фракции, семья, духовные звери и тайные пространства"
+	path_button.focus_mode=Control.FOCUS_NONE
+	path_button.pressed.connect(toggle_path)
+	add_child(path_button)
+	add_child(path_panel)
+	add_child(yin_panel)
+	path_panel.visibility_changed.connect(func():
+		if not path_panel.visible:
+			refresh_character()
+			abode_layer.queue_redraw())
 	resized.connect(rebuild)
+
+func toggle_path() -> void:
+	if path_panel.visible:
+		path_panel.hide()
+	elif hero.visible and town!=null and not conversation.visible and not survey_map.visible and simulation.hero.hp>0:
+		character_panel.close_all()
+		aiming_ability=-1
+		target_inspection.hide()
+		path_panel.present(simulation)
+		move_child(path_panel,-1)
+
+func show_crossing() -> void:
+	var link := simulation.crossing
+	if link==null or not hero.visible or conversation.visible or path_panel.visible or winter_view.atlas or survey_map.visible:
+		return
+	aiming_ability = -1
+	chosen_gate = link.nearby(hero_position)
+	var in_sands:=winter_view.province!=null and winter_view.province.sand!=null
+	sand_button.visible=chosen_gate in [link.RUIN,link.palace] and simulation.provinces.has(Terrain.Sands.ID)
+	lake_button.visible=chosen_gate in [link.RUIN,link.palace] and simulation.provinces.has(Terrain.Lake.ID)
+	if in_sands or (winter_view.province!=null and winter_view.province.lake):
+		var route_day:=floori(simulation.elapsed/simulation.SECONDS_PER_DAY)
+		var portal:Vector2=link.Sands.GATE if in_sands else link.Lake.GATE
+		travel_dialog.dialog_text="%s · %.0f м · %.3f / %.3f км\nСегодня → %s\nЗавтра → %s\n%s"%[
+			"Огненная арка" if in_sands else "Врата Белого озера",hero_position.distance_to(portal),portal.x/1000,portal.y/1000,
+			link.destination_name(portal,route_day),link.destination_name(portal,route_day+1),link.price(portal)]
+		travel_dialog.ok_button_text="Перейти" if link.active() else "Восстановить и перейти"
+		travel_dialog.get_ok_button().visible=chosen_gate==portal
+		travel_dialog.reset_size()
+		travel_dialog.popup_centered()
+		return
+	var gate := link.north_gate if winter_view.visible else link.south_gate
+	var circle := link.palace if winter_view.visible else link.RUIN
+	var exit_point := link.Routes.WINTER_EXIT if winter_view.visible else link.Routes.CRANE_EXIT
+	var day := floori(simulation.elapsed/simulation.SECONDS_PER_DAY)
+	var info := PackedStringArray()
+	if chosen_gate.is_finite():
+		info.append("Куда · "+link.destination_name(chosen_gate,day))
+		info.append(link.price(chosen_gate))
+	elif hero_position.distance_to(exit_point)<=link.REACH:
+		info.append("Здесь только выход. Для возвращения доберись до входа.")
+	else:
+		info.append("Подойди к одному из переходов на 4 м.")
+	if simulation.provinces.has(Terrain.Lake.ID):
+		info.append("У древнего входа можно выбрать Алые Пески или Белозерье.")
+	elif simulation.provinces.has(Terrain.Sands.ID):
+		info.append("У древнего входа можно выбрать переход в Алые Пески.")
+	info.append("Маршрут дня %d → %s"%[day+1,link.destination_name(circle,day)])
+	for point: Vector2 in [gate,circle]:
+		var delta := point-hero_position
+		var place := "Северные Врата" if winter_view.visible else "Белый Журавль"
+		if point==circle:
+			place = "Вход · "+("Руины дворца" if winter_view.visible else CoastalTown.RING_NAME)
+		var bearing: String = ["В","ЮВ","Ю","ЮЗ","З","СЗ","С","СВ"][posmod(roundi(delta.angle()*4.0/PI),8)]
+		info.append("\n%s · %.0f м %s" % [place,delta.length(),bearing if delta.length()>link.REACH else ""])
+		info.append("%s · %.3f / %.3f км" % [link.price(point),point.x/1000,point.y/1000])
+	if link.active():
+		info.append("\nКруги восстановлены · %s · день %d" % [link.repaired_by,link.repaired_day+1])
+		info.append("У северного круга медитация даёт +50% познания.")
+	else:
+		info.append("\nДревние входы односторонние. Ремонт открывает оба.")
+	info.append("С собой · %d серебра · %d дух. камней" % [simulation.silver,simulation.wares[link.STONE]])
+	if link.active():
+		info.append("\nУединённая поляна · "+link.control.status(0))
+		info.append("Руины дворца · "+link.control.status(1))
+		info.append("Захват · четверть суток в круге без противника")
+	var response := link.border.response
+	for side in 2:
+		if link.siege.alarms[side]>simulation.elapsed/simulation.SECONDS_PER_DAY:
+			info.append("Тревога · "+link.siege.TARGET[side])
+	if response.alert>simulation.elapsed:
+		info.append("\nТревога у формации · Белый Журавль")
+	if not response.wanted.is_empty():
+		info.append("В розыске · %d · по %d серебра за каждого" % [response.wanted.size(),response.REWARD])
+	travel_dialog.dialog_text = "\n".join(info)
+	travel_dialog.ok_button_text = "Перейти" if link.active() or chosen_gate!=circle else "Восстановить и перейти"
+	travel_dialog.get_ok_button().visible = chosen_gate.is_finite()
+	travel_dialog.reset_size()
+	travel_dialog.popup_centered()
+
+func confirm_crossing(to_sands:=false,to_lake:=false) -> void:
+	if simulation.crossing!=null and simulation.crossing.cross(simulation,chosen_gate,to_sands,to_lake):
+		arrive_by_portal()
+	else:
+		refresh_character()
+
+func draw_crossings() -> void:
+	var link := simulation.crossing
+	if link==null or winter_view.atlas:
+		return
+	var px := display_tile()
+	var viewport := Rect2(Vector2.ZERO,area.size).grow(120)
+	for i in 2:
+		var end: Vector2=link.Routes.CRANE_EXIT if i==0 else link.Routes.WINTER_EXIT
+		var at := area.size*0.5+(end-center)*px
+		if not viewport.has_point(at):
+			continue
+		var title := "Забытый храм" if i==0 else "Ледяной алтарь"
+		var ink := Color("ebc475")
+		var radius := 2.0*px
+		abode_layer.draw_arc(at,radius,0,TAU,64,Color("193342"),5,true)
+		abode_layer.draw_arc(at,radius,0,TAU,64,ink,2,true)
+		for j in 4:
+			var dir := Vector2.from_angle(PI*j/2)
+			var tip := at+dir*radius*1.35
+			abode_layer.draw_colored_polygon(PackedVector2Array([tip,tip-dir.rotated(0.52)*9,tip-dir.rotated(-0.52)*9]),ink)
+		if link.siege.camps[i]>simulation.elapsed/simulation.SECONDS_PER_DAY:
+			for j in [-1,1]:
+				var foot := at+Vector2(j*radius*1.65,radius)
+				abode_layer.draw_colored_polygon(PackedVector2Array([foot+Vector2(-12,0),foot+Vector2(12,0),foot+Vector2(0,-19)]),Color("8b433a") if i==0 else Color("285f63"))
+				abode_layer.draw_line(foot,foot+Vector2(0,-16),ink,2)
+			title+=" · лагерь"
+		abode_layer.draw_string(ThemeDB.fallback_font,at-Vector2(168,radius+17),title+" · только выход",HORIZONTAL_ALIGNMENT_CENTER,336,16,ink)
+	for point: Vector2 in [link.RUIN,link.palace,link.north_gate,link.south_gate]:
+		var pos := area.size*0.5+(point-center)*px
+		if not viewport.has_point(pos):
+			continue
+		var ruins := point==link.RUIN or point==link.palace
+		var ink := Color("79ffed") if not ruins or link.active() else Color("ffcd82")
+		if ruins and link.active():
+			var seal: Dictionary=link.control.ends[int(point==link.palace)]
+			if seal.contested:
+				ink=Color("ffb564")
+			elif seal.region>=0:
+				ink=Color("92e391") if seal.region==0 else Color("94bbff")
+		var radius := 2.0*px
+		for fraction in [1.0,0.68]:
+			abode_layer.draw_arc(pos,radius*fraction,0,TAU,64,Color("193342ac"),4,true)
+			abode_layer.draw_arc(pos,radius*fraction,0,TAU,64,ink,1.7,true)
+		for i in 8:
+			var direction := Vector2.from_angle(i*PI/4)
+			var node := pos+direction*radius
+			abode_layer.draw_line(node,pos+direction.rotated(PI*0.75)*radius,Color(ink,0.58),1.3,true)
+			abode_layer.draw_circle(node,4,Color("15373b"))
+			abode_layer.draw_circle(node,2.6,ink)
+		var title := "Древняя формация" if ruins else "Межрегиональный портал"
+		if ruins and link.active():
+			var end_index := int(point==link.palace)
+			if link.control.ends[end_index].region>=0:
+				title=link.control.status(end_index)
+				if link.control.posts[end_index]:
+					for i in 4:
+						var corner := pos+Vector2.from_angle(PI*0.25+i*PI*0.5)*radius*1.6
+						abode_layer.draw_rect(Rect2(corner-Vector2(6,6),Vector2(12,12)),Color("193342"))
+						abode_layer.draw_rect(Rect2(corner-Vector2(4,4),Vector2(8,8)),ink)
+		if hero.visible and point.distance_to(hero_position)<=link.REACH:
+			title += " · G"
+		var at := pos-Vector2(144,radius+12)
+		abode_layer.draw_string_outline(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,288,16,5,Color("102521"))
+		abode_layer.draw_string(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,288,16,ink)
+	if winter_view.visible or resident_art.is_empty():
+		return
+	for id in link.explorers:
+		var guest: Dictionary = simulation.provinces[Terrain.Winter.ID].people[id]
+		var point := link.guest_point(id,simulation.elapsed/simulation.SECONDS_PER_DAY)
+		var foot := area.size*0.5+(point-center)*px
+		if viewport.has_point(foot):
+			var art: Texture2D = resident_art[guest.id%2]
+			var extent := art.get_size()*px*1.8/art.get_height()
+			abode_layer.draw_texture_rect(art,Rect2(foot-extent*Vector2(0.5,1.0),extent),false,Color("c4dfff"))
+			if link.explorers.size()>1 and (foot-Vector2(0,px*0.9)).distance_to(area.get_local_mouse_position())>px*0.65:
+				continue
+			var known := link.border.identified(simulation,guest,point)
+			var title: String = guest.name+(" · Вечная Зима" if known else "")
+			var at := foot-Vector2(130,extent.y+5)
+			abode_layer.draw_string_outline(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,260,15,5,Color("102521"))
+			abode_layer.draw_string(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,260,15,Color.WHITE)
+
+func frontier_villages() -> Array:
+	return simulation.migration.growth.areas.get(CoastalTown.REGION,{}).get("villages",[])
+
+func draw_abodes() -> void:
+	draw_crossings()
+	if town==null or not hero.visible:
+		return
+	for v in frontier_villages():
+		var px:=display_tile()
+		var pos: Vector2=area.size*0.5+(v.point-center)*px
+		if not Rect2(Vector2.ZERO,area.size).grow(18*px).has_point(pos):continue
+		if not homestead_art.is_empty():
+			for i in range(6 if v.city else v.level+1):
+				var art:=homestead_art[i%homestead_art.size()]
+				var extent:=Vector2(6,6.0*art.get_height()/art.get_width())*px
+				var bottom:=pos+Vector2((i%2)*8-4,(i/2)*8-3)*px
+				abode_layer.draw_texture_rect(art,Rect2(bottom-extent*Vector2(0.5,1.0),extent),false)
+		var title: String="%s · %d/%d · %s"%[simulation.migration.domains.title(v),v.members.size()+v.locals.size(),simulation.migration.domains.capacity(v),("шайка №%d"%v.owner if v.owner else simulation.migration.growth.goods(CoastalTown.REGION,v))]
+		var at:=pos+Vector2(-180,7*px)
+		if v.master:
+			abode_layer.draw_string(ThemeDB.fallback_font,at+Vector2(0,21),v.sect,HORIZONTAL_ALIGNMENT_CENTER,360,16,Color("e5c4ff"))
+		abode_layer.draw_string_outline(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,360,16,5,Color("102521"))
+		abode_layer.draw_string(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,360,16,Color("a7ffcc"))
+	var homes=simulation.society.abodes
+	for a in homes.sites:
+		var pos: Vector2 = area.size*0.5+(a.point-center)*display_tile()
+		if not Rect2(Vector2.ZERO,area.size).grow(160).has_point(pos) or not homes.visible(simulation,a):
+			continue
+		var ink:=Color("8effda") if a.owner==-1 else Color("f5c982")
+		var reach: float = homes.RADIUS*display_tile()
+		abode_layer.draw_circle(pos,reach,Color(ink,0.07))
+		abode_layer.draw_arc(pos,reach,0,TAU,64,Color(ink,0.72),2,true)
+		for i in 5:
+			var angle:=TAU*i/5.0-PI/2
+			var node:=pos+Vector2.from_angle(angle)*reach
+			abode_layer.draw_circle(node,5,Color("193b36"))
+			abode_layer.draw_circle(node,3,ink if a.until[i]>homes.today else Color("776e54"))
+		var title:String="Наследие · "+a.name if a.owner==-2 else "Обитель · "+a.name
+		var at:=pos-Vector2(145,reach+10)
+		abode_layer.draw_string_outline(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,290,16,5,Color("102521"))
+		abode_layer.draw_string(ThemeDB.fallback_font,at,title,HORIZONTAL_ALIGNMENT_CENTER,290,16,ink)
 
 func show_location(world: Dictionary, point: Vector2, title: String, preview_hero := false) -> void:
 	if simulation.terrain == null:
@@ -319,12 +589,13 @@ func show_location(world: Dictionary, point: Vector2, title: String, preview_her
 		hero_status.visible = hero.visible
 		refresh_hero_status()
 		hero_status.fit_to_workspace()
-	map_button.visible = hero.visible and town != null
+	setup_region_map()
 	chunks.clear()
 	painted_tiles = Rect2i()
 	rebuild()
 
 func replace_world(world: Dictionary, restored_position := Vector2.INF) -> void:
+	yin_panel.hide()
 	if simulation.seed != world.seed:
 		simulation.load_map(world)
 	terrain = simulation.terrain
@@ -335,12 +606,32 @@ func replace_world(world: Dictionary, restored_position := Vector2.INF) -> void:
 			scenery_origin = restored_position
 		simulation.hero_point = hero_position
 	load_town()
-	map_button.visible = hero.visible and town != null
+	setup_region_map()
 	if not map_button.visible:
 		survey_map.hide()
 	chunks.clear()
 	painted_tiles = Rect2i()
 	rebuild()
+
+func province_at(point: Vector2) -> WorldSimulation.Province:
+	for province in simulation.provinces.values():
+		if province.land.contains(point): return province
+	return null
+
+func setup_region_map() -> void:
+	var local:=province_at(center)
+	var observing:=local!=null
+	winter_view.with_hero = hero.visible
+	if observing:
+		var id:int=simulation.provinces.find_key(local)
+		winter_view.bind(local,simulation.migration.growth.areas[id].villages,simulation.migration.bands[id])
+	else:
+		winter_view.bind(null)
+	map_button.visible = (hero.visible and town != null) or observing
+	if observing:
+		caption = local.land.NAME
+	elif hero.visible and town!=null:
+		caption = "Побережье Белого Журавля"
 
 func load_town() -> void:
 	aiming_ability = -1
@@ -376,10 +667,13 @@ func load_town() -> void:
 	cutaway.hide()
 	cutaway.texture = null
 	town = simulation.town
+	if not hero.visible and province_at(center)!=null:
+		town = null
 	if town == null:
 		return
 	var building_art := RasterArt.horizontal_frames("res://art/coastal-town.png", 2)
 	var city_art := RasterArt.grid_frames(BuildingInterior.CITY_SHEET, 3, 2)
+	homestead_art=city_art
 	var crane_art := RasterArt.horizontal_frames("res://art/crane-statue.png", 1)
 	var portal_art := RasterArt.single_frame("res://art/travel-gate.png")
 	var arena_art := [RasterArt.single_frame("res://art/duel-arena-white.png"), RasterArt.single_frame("res://art/duel-arena.png")]
@@ -405,7 +699,8 @@ func load_town() -> void:
 			if CoastalTown.VILLAGE_BOUNDS.has_point(building.foot):
 				sprite.modulate = Color("ead6a9")
 			elif index >= CoastalTown.JADE_TAVERN:
-				sprite.modulate = Color("a6dfc7")
+				var city := town.city_at(building.foot)
+				sprite.modulate = CoastalTown.CITY_COLORS[city] if city > 2 else Color("a6dfc7")
 			elif index >= CoastalTown.BLACK_TAVERN:
 				sprite.modulate = Color("c9b9a2")
 			building_sprites.append(sprite)
@@ -435,7 +730,7 @@ func load_town() -> void:
 			plaza.seats.append(town.cultivation_seat(city, seat) - town.statues[city])
 		if not crane_art.is_empty():
 			var statue := add_town_prop(crane_art[0], town.statues[city] + Vector2(0, 0.58), 3.25, &"crane_statues")
-			statue.modulate = [Color.WHITE, Color("969586"), Color("85cbb3")][city]
+			statue.modulate = CoastalTown.Roster.CITIES[city].get("statue",accent)
 		if portal_art == null:
 			add_landmark(&"portal", town.portals[city], Vector2.ZERO, accent, terrain_landmarks)
 		else:
@@ -451,6 +746,15 @@ func load_town() -> void:
 	if not mosaic.is_empty():
 		court.art = mosaic[0]
 		court.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	for side in CoastalTown.Roster.sect_ids:
+		if side <= WorldSimulation.Factions.CRIMSON:
+			continue
+		var school: Dictionary = CoastalTown.Roster.SECTS[side-CoastalTown.Roster.CITY_COUNT]
+		var yard := add_landmark(&"sect_court", school.court, Vector2.ONE * CoastalTown.COURT_RADIUS * 2.0, school.color, terrain_landmarks)
+		if not mosaic.is_empty():
+			yard.art = mosaic[0]
+			yard.modulate = school.color
+		add_town_sign(school.name, school.court + Vector2(0,6))
 	add_landmark(&"boat", town.boat, Vector2.ZERO, CoastalTown.CITY_COLORS[0], scenery)
 	add_landmark(&"dock", Vector2(24672, 85665.9), Vector2.ZERO, CoastalTown.CITY_COLORS[0], terrain_landmarks)
 	for formation in town.ridges:
@@ -464,17 +768,23 @@ func load_town() -> void:
 	for side in [-1, 1]:
 		for y in [8, 12]:
 			add_landmark(&"herb_bed", CoastalTown.VILLAGE + Vector2(15 * side, y), Vector2(15, 2.5), Color("98b97a"), terrain_landmarks)
-	add_town_sign("Лунный Луг · 2,4 км ↖", CoastalTown.VILLAGE_ROAD[-1] + Vector2(-4, 0))
+	add_town_sign("Лунный Луг · %.1f км ↘" % town.village_km(), CoastalTown.VILLAGE_ROAD[-1] + Vector2(-4, 0))
 	add_town_sign(CoastalTown.VILLAGE_NAME, CoastalTown.VILLAGE + Vector2(0, 17))
+	for village in CoastalTown.HAMLETS:
+		add_town_sign(village.name, village.point+Vector2(0,10))
+		for side in [-1,1]:
+			add_landmark(&"herb_bed",village.point+Vector2(9*side,6), Vector2(12,2.5),Color("98b97a"),terrain_landmarks)
 	if tree_art.size() == 2:
 		for side in [-1, 1]:
 			add_town_prop(tree_art[0], CoastalTown.SECT_GATE + Vector2(12.4 * side, 0.7), 5.6, &"sect_trees")
 			add_town_prop(tree_art[1], CoastalTown.SECT_GATE + Vector2(9.3 * side, 2.1), 4.2, &"sect_trees")
-			add_town_prop(tree_art[0], CoastalTown.RUINS + Vector2(side * 3.3, -3.2), 4.5, &"sect_trees")
+			for point: Vector2 in CoastalTown.RUIN_SITES:
+				add_town_prop(tree_art[0],point+Vector2(side*3.3,-3.2),4.5,&"sect_trees")
 	var extra := RasterArt.grid_frames(Landscape.SHEET, 3, 3)
 	if tree_art.size() == 2 and extra.size() == 9:
 		tree_art.append_array(extra)
-		add_crimson_court()
+		if CoastalTown.Roster.HAS_CRIMSON:
+			add_crimson_court()
 		for side in [-1, 1]:
 			for offset in [Vector2(5, 15), Vector2(26, 6), Vector2(28, -10)]:
 				add_town_prop(tree_art[Landscape.Art.MAPLE], CoastalTown.VILLAGE + Vector2(side * offset.x, offset.y), 5, &"village_trees")
@@ -636,12 +946,13 @@ func add_town_prop(art: AtlasTexture, point: Vector2, width: float, group: Strin
 	return prop
 
 func _physics_process(delta: float) -> void:
-	if terrain == null:
+	if terrain == null or path_panel.visible:
 		return
 	if conversation.resident != null and conversation.resident.guard_defending:
 		conversation.dismiss()
 	var direction := hero_movement()
 	advance_hero(direction, delta * playback_speed)
+	spirit_layer.queue_redraw()
 	if walking and direction.y < 0:
 		greet_at_gate()
 	position_residents()
@@ -652,6 +963,8 @@ func _physics_process(delta: float) -> void:
 		ability_effects.aim_direction = aim_direction(cursor, aiming_ability) if aiming_ability >= 0 and is_world_cursor(cursor) else Vector2.ZERO
 		ability_effects.queue_redraw()
 	ui_elapsed += delta
+	if winter_view.visible and (ui_elapsed >= 0.1 or (not winter_view.atlas and winter_view.province.lake)):
+		winter_view.sync(center,display_tile(),simulation.elapsed/simulation.SECONDS_PER_DAY)
 	if ui_elapsed >= 0.1:
 		ui_elapsed = 0.0
 		sync_residents()
@@ -696,7 +1009,7 @@ func update_daylight() -> void:
 			fire.set_light_energy(lerpf(0.16, 0.90, lamplight) * flicker)
 
 func hero_movement() -> Vector2:
-	if not hero.visible or simulation.hero.hp <= 0.0 or conversation.visible or character_panel.supplies.visible or survey_map.visible:
+	if yin_panel.visible or winter_view.atlas or travel_dialog.visible or not hero.visible or simulation.hero.hp <= 0.0 or conversation.visible or character_panel.supplies.visible or survey_map.visible:
 		return Vector2.ZERO
 	return Input.get_vector(&"walk_west", &"walk_east", &"walk_north", &"walk_south")
 
@@ -705,6 +1018,10 @@ func refresh_hero_status() -> void:
 	var title := simulation.merits.title() if simulation.admission.joined else "Странник"
 	if simulation.admission.joined and simulation.admission.crimson():
 		title = "Ученик Багровой Звезды"
+	if simulation.admission.joined and simulation.admission.side() > WorldSimulation.Factions.CRIMSON:
+		title = "Ученик секты"
+	if WorldSimulation.Yin.allied(simulation):title="Братство свободных душ · Y"
+	elif WorldSimulation.Yin.joined(simulation):title="Ученик Инь · Y"
 	if hero_status.title_label.text != title:
 		hero_status.title_label.text = title
 		hero_status.title_label.add_theme_font_size_override("font_size", 13 if simulation.admission.joined else 17)
@@ -768,7 +1085,9 @@ func refresh_character() -> void:
 		var benefit := simulation.hero_terrain_bonus()
 		if benefit > 0.0:
 			var place := "Двор секты" if hero_position.distance_to(CoastalTown.SECT_COURT) <= CoastalTown.COURT_RADIUS else "Площадь журавля"
-			if simulation.current_cave() >= 0:
+			if winter_view.visible:
+				place = "Древняя формация"
+			elif simulation.current_cave() >= 0:
 				place = "Каменный лотос"
 			var boost := "%s · +%.0f%% к скорости культивации" % [place, benefit * 100]
 			hero_activity.text = boost if hero_activity.text.is_empty() else hero_activity.text + "\n" + boost
@@ -785,7 +1104,7 @@ func refresh_character() -> void:
 	position_notice()
 	if survey_map.visible:
 		target_inspection.hide()
-		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position))
+		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position), simulation.society.mines, frontier_villages(), simulation.society.bands)
 	sync_dock()
 	queue_redraw()
 
@@ -807,16 +1126,23 @@ func position_notice() -> void:
 	hero_activity.position = notice
 
 func toggle_survey_map() -> void:
+	if winter_view.visible:
+		aiming_ability = -1
+		winter_view.toggle()
+		refresh_character()
+		return
 	if survey_map.visible:
 		survey_map.hide()
 	elif hero.visible and town != null and not conversation.visible:
 		character_panel.close_all()
 		aiming_ability = -1
 		target_inspection.hide()
-		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position))
+		survey_map.set_view(terrain, town, simulation.fog_cells, Mountains.surface(hero_position), simulation.society.mines, frontier_villages(), simulation.society.bands)
 		survey_map.show()
 
 func update_field_markers() -> void:
+	spirit_layer.queue_redraw()
+	abode_layer.queue_redraw()
 	if town != null:
 		mountain_view.sync(Mountains.cave_at(hero_position), simulation.mountain_days, int(simulation.elapsed / WorldSimulation.SECONDS_PER_DAY))
 	var dimensions := area.size / display_tile()
@@ -851,11 +1177,11 @@ func sync_campfires(markers: Array[Dictionary]) -> void:
 
 func update_target_inspection() -> void:
 	var cursor := cursor_position()
-	if town == null or survey_map.visible or not is_world_cursor(cursor):
+	if town == null or survey_map.visible or winter_view.atlas or not is_world_cursor(cursor):
 		target_inspection.hide()
 		return
 	var observer_rank := simulation.hero.rank if simulation.hero.active_manual >= 0 else 0
-	target_inspection.present(inspection_at(cursor), observer_rank, cursor, area.get_rect().grow(-4.0))
+	target_inspection.present(inspection_at(cursor), observer_rank, cursor, area.get_rect().grow(-4.0),simulation.hero,simulation.hero_point)
 
 func inspection_at(cursor: Vector2) -> Dictionary:
 	var global_cursor := get_global_transform_with_canvas() * cursor
@@ -878,6 +1204,30 @@ func inspection_at(cursor: Vector2) -> Dictionary:
 		return result
 	var point := center + (cursor - area.get_rect().get_center()) / display_tile()
 	var nearest := 1.7 * 1.7
+	var feet := point+Vector2.DOWN*0.9
+	for marker in simulation.northern_markers(feet,1.0,false):
+		var p: Dictionary=simulation.provinces[Terrain.Winter.ID].people[marker.id]
+		var c: Cultivation=p.cultivation
+		var border := simulation.crossing.border
+		var label: String=p.name
+		if border.identified(simulation,p,marker.point):
+			label+=" · Вечная Зима"
+			var ties=simulation.society.ties
+			var id: int=ties.north(p.id)
+			label+=" · "+ties.NATURES[ties.nature(simulation.society,id)]
+			if ties.hostile(id,-1):
+				label+=" · Месть за "+ties.get_bond(id,-1).vow
+			var orders := simulation.crossing.campaign.jobs
+			if orders.has(p.id) and orders[p.id].kind!="civil":
+				var origin: Dictionary=simulation.provinces[Terrain.Winter.ID].land.sites[p.home]
+				label+=" · %s · %s"%[origin.name,{"scout":"разведка","raid":"поход","ward":"дозор","probe":"дальняя разведка","column":"набег на город"}[orders[p.id].kind]]
+			if border.hostile(simulation,p,marker.point):
+				label+=" · Враг"
+			if border.response.wanted.has(p.id):
+				label+=" · Награда %d серебра"%border.response.wanted[p.id]
+		return {"point":marker.point,"type":"northerner","label":label,"rank":c.rank,"veil":border.veil(border.WINTER,p.id,c,simulation.elapsed),
+			"hp":c.hp,"max_hp":c.max_hp(),"qi":c.qi,"max_qi":c.max_qi(),"technique":c.technique_name(),
+			"equipment":c.gear.summary(),"consciousness":c.consciousness()}
 	for marker in field_markers.markers:
 		var offset: Vector2 = point - marker.point
 		if marker.type == "corpse":
@@ -903,6 +1253,11 @@ func sprite_contains_cursor(sprite: Sprite2D, cursor: Vector2) -> bool:
 
 func resident_inspection(person: TownResident) -> Dictionary:
 	var result := {"type": "person", "label": person.person_name, "rank": 0, "hp": person.health(), "max_hp": TownResident.MORTAL_MAX_HP}
+	result.point=person.point
+	result.veil=WorldSimulation.Sense.concealment(person.cultivation)
+	var today := int(simulation.elapsed / WorldSimulation.SECONDS_PER_DAY)
+	result.life = person.life.description(today, person.cultivation)
+	result.age = TownResident.Life.year_text(person.life.age(today))
 	if Sect.belongs(person):
 		result.label += " · " + person.role
 	if person.injury().severity != Cultivation.Injury.Severity.NONE:
@@ -910,21 +1265,23 @@ func resident_inspection(person: TownResident) -> Dictionary:
 	if simulation.society.escorts.has(person):
 		result.escort = simulation.society.escorts[person].person_name
 	if person.memory.visits > 0:
-		result.label += " · " + person.memory.attitude()
+		result.label += " · " + simulation.society.ties.title(person)
 	if person.cultivation != null:
 		var cultivation := person.cultivation
-		result.merge({"rank": cultivation.rank, "technique": cultivation.technique_name(), "max_hp": cultivation.max_hp(),
+		result.merge({"equipment":cultivation.gear.summary(),"consciousness":cultivation.consciousness(),"rank": cultivation.rank, "technique": cultivation.technique_name(), "max_hp": cultivation.max_hp(),
 			"qi": cultivation.qi, "max_qi": cultivation.max_qi()}, true)
 	return result
 
 func beast_inspection(beast: Wildlife.Beast) -> Dictionary:
-	return {"type": beast.kind, "label": beast.display_name(simulation.wildlife.is_pack_leader(beast)), "rank": beast.rank,
+	return {"point":beast.point,"type": beast.kind, "label": beast.display_name(simulation.wildlife.is_pack_leader(beast)), "rank": beast.rank,
 		"technique": Wildlife.BEAST_HEART, "hp": beast.hp, "max_hp": beast.max_hp(),
 		"qi": beast.qi, "max_qi": beast.max_qi()}
 
 func sync_dock() -> void:
-	hero_status.visible = hero.visible and not survey_map.visible
-	dock.visible = hero.visible and not conversation.visible and not survey_map.visible
+	path_button.visible=hero.visible and town!=null and not survey_map.visible and not conversation.visible
+	travel_button.visible = path_button.visible and simulation.crossing!=null and not winter_view.atlas
+	hero_status.visible = hero.visible and not survey_map.visible and not winter_view.atlas
+	dock.visible = hero.visible and not conversation.visible and not survey_map.visible and not winter_view.atlas
 	ability_bar.visible = dock.visible
 	minimap.visible = dock.visible and town != null and not character_panel.any_open() and aiming_ability < 0 and minimap.size.x >= 90
 	if minimap.visible:
@@ -1016,6 +1373,21 @@ func face_direction(direction: Vector2) -> void:
 	else:
 		facing = 0 if direction.y > 0 else 2
 
+func show_transport(sprite: Sprite2D, ride: int, moving: bool, west: bool, cultivation, carts := 0) -> void:
+	var art := sprite.get_node_or_null("TravelMount") as TravelVisual
+	if ride == Transport.Mode.FOOT:
+		if art != null:
+			art.hide()
+		return
+	if art == null:
+		art = TravelVisual.new()
+		art.name = "TravelMount"
+		sprite.add_child(art)
+	art.show()
+	var bird: bool = ride == Transport.Mode.FLIGHT and cultivation != null and cultivation.gear.swords == 0
+	art.mirror = bird and cultivation.gear.worn[WorldSimulation.Equipment.MIRROR]>0
+	art.pose(sprite,ride,simulation.elapsed,moving,west,bird and not art.mirror,carts)
+
 func position_residents() -> void:
 	visible_residents.clear()
 	var nearest: TownResident
@@ -1031,6 +1403,13 @@ func position_residents() -> void:
 			and Mountains.cave_at(resident.point) == cave
 		if not sprite.visible:
 			continue
+		if resident.travel_mode == Transport.Mode.WAGON:
+			var t := simulation.society.transport
+			var key: Vector3i = t.tickets[resident]
+			var passengers: Array = t.groups[key].members
+			if passengers.front() != resident or Transport.HERO in passengers:
+				sprite.visible = false
+				continue
 		if sprite.get_parent() != layer:
 			sprite.reparent(layer, false)
 		visible_residents.append(resident)
@@ -1097,19 +1476,27 @@ func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	var crimson := resident.faction == CoastalTown.CRIMSON_NAME
 	var disciple := ((Sect.belongs(resident) and resident.office == &"disciple") or crimson) and uniform.size() == 16
 	if disciple:
-		var moving := resident.moving and resident != conversation.resident
+		var moving := resident.moving and resident != conversation.resident and resident.travel_mode == Transport.Mode.FOOT
 		var step := int(resident.walk_distance / TownResident.METERS_PER_POSE)
 		art = uniform[robe_pose(resident.facing, meditating, moving, step)]
 		height = LOTUS_HEIGHT_METERS if meditating else HERO_HEIGHT_METERS
 		source_height = art.get_height()
 		flip = robe_flip(resident.facing, meditating, moving)
+	elif resident.origin_region==Terrain.Lake.ID:
+		var outfit:=2 if resident.office==&"guard" else (5 if resident.task==&"merchant" else 0)
+		var sheet:=winter_view.Belo.frames(winter_view.Belo.outfit(resident.person_name,outfit))
+		if not sheet.is_empty():
+			var pose:=resident.pose_index(not meditating and resident!=conversation.resident and resident.travel_mode==Transport.Mode.FOOT)
+			art=sheet[pose]
+			source_height=art.get_height()
+		flip=resident.facing==TownResident.Facing.WEST
 	elif seated_art != null:
 		art = seated_art
 		height = LOTUS_HEIGHT_METERS
 		source_height = art.get_height()
 	elif town_walks.has(appearance):
 		var poses: Array[AtlasTexture] = town_walks[appearance]
-		var pose := resident.pose_index(resident != conversation.resident)
+		var pose := resident.pose_index(resident != conversation.resident and resident.travel_mode == Transport.Mode.FOOT)
 		var first_pose := pose - pose % TownResident.POSES_PER_ROW
 		art = poses[first_pose + (0 if preparing else 1)] if attacking else poses[pose]
 		source_height = poses[first_pose].get_height()
@@ -1125,6 +1512,7 @@ func position_resident_pose(resident: TownResident, sprite: Sprite2D) -> void:
 	sprite.rotation = resident.strike_direction.x * lunge * 0.33
 	var standing_point := resident.point - scenery_origin
 	sprite.position = standing_point + resident.strike_direction * lunge + resident.hurt_direction * recoil * 0.16
+	show_transport(sprite,resident.travel_mode,resident.moving,resident.facing == TownResident.Facing.WEST,resident.cultivation,resident.freight_carts)
 	sprite.self_modulate = (Color.WHITE if disciple and not crimson else resident.tint).lerp(Color("ffb6a2"), recoil * 0.62)
 	var mark: MeditationAura = meditation_marks.get(resident)
 	if meditating and not gathering and mark == null:
@@ -1161,6 +1549,11 @@ func open_supplies() -> void:
 	character_panel.open_market(city)
 	refresh_character()
 
+func open_smith() -> void:
+	conversation.dismiss()
+	character_panel.open_ore_market()
+	refresh_character()
+
 func open_hunt_trade() -> void:
 	var keeper := conversation.resident
 	conversation.dismiss()
@@ -1178,9 +1571,16 @@ func arrive_by_portal() -> void:
 
 func interact_world() -> void:
 	simulation.hero_point = hero_position
+	if town != null and not simulation.society.expeditions.hint(simulation).is_empty():
+		toggle_path()
+		if path_panel.visible:
+			path_panel.open_tab(4)
+		return
 	var keeper := simulation.portal_keeper_at(hero_position)
 	if keeper != null:
 		talk_to(keeper)
+	elif simulation.at_life_tree() or not simulation.mine_hint().is_empty():
+		simulation.interact_region()
 	elif prefer_sect_conversation(nearby_resident):
 		talk_to(nearby_resident)
 	elif simulation.try_duel():
@@ -1227,20 +1627,48 @@ func advance_hero(direction: Vector2, delta: float) -> void:
 		simulation.stop_hero_meditation("Медитация прервана движением.")
 		simulation.cancel_cast("Применение прервано движением.")
 		face_direction(direction)
-		var stride := direction * WALK_SPEED * simulation.hero.movement_speed_multiplier() * delta
-		for step: Vector2 in [Vector2(stride.x, 0), Vector2(0, stride.y)]:
-			if step == Vector2.ZERO:
-				continue
-			var target := hero_position + step
-			var crosses_ridge := town != null and simulation.current_cave() < 0 and town.ridge_crossed(hero_position, target, WorldSimulation.FOOT_RADIUS)
-			if not crosses_ridge and not simulation.duel_blocks_step(hero_position, target) and has_solid_ground(target) \
-				and simulation.hero_can_walk_past_bodies(hero_position, target):
-				hero_position = target
+		var t := simulation.society.transport
+		if t.mode == Transport.Mode.WAGON:
+			simulation.dismount()
+			simulation.hero_notice = "Ты вышел из каравана."
+		var speed := WALK_SPEED * simulation.hero.movement_speed_multiplier()
+		var flying := t.mode == Transport.Mode.FLIGHT
+		if flying and not Transport.can_fly(simulation.hero):
+			simulation.dismount()
+			flying = false
+		if flying:
+			speed = Transport.flight_speed(simulation.hero)
+		elif t.mode == Transport.Mode.HORSE:
+			speed = Transport.HORSE_SPEED
+		var meters := speed * delta
+		if flying:
+			meters = minf(meters,simulation.hero.qi / Transport.QI_PER_METRE)
+		# Subdivide fast strides so walls, doors and rivers cannot be skipped at x3.
+		var count := maxi(1,ceili(meters / 0.35))
+		var stride := direction * (meters / count)
+		for i in count:
+			for step: Vector2 in [Vector2(stride.x, 0), Vector2(0, stride.y)]:
+				if step == Vector2.ZERO:
+					continue
+				var target := hero_position + step
+				var crosses_ridge := town != null and simulation.current_cave() < 0 and town.ridge_crossed(hero_position, target, WorldSimulation.FOOT_RADIUS)
+				if not crosses_ridge and not simulation.duel_blocks_step(hero_position, target) and has_solid_ground(target) \
+					and (flying or simulation.hero_can_walk_past_bodies(hero_position, target)):
+					hero_position = target
+			if t.mode != Transport.Mode.FOOT and town != null and town.building_at(hero_position,WorldSimulation.FOOT_RADIUS) >= 0:
+				simulation.dismount()
+				break
+		if flying:
+			simulation.hero.qi = maxf(0.0,simulation.hero.qi - previous.distance_to(hero_position)*Transport.QI_PER_METRE)
+			if not Transport.can_fly(simulation.hero):
+				simulation.dismount()
+				simulation.hero_notice = "Не хватает ци для полёта. Ты приземлился."
 	var traveled := hero_position - previous
 	center += traveled
 	if traveled != Vector2.ZERO:
 		simulation.hero_point = hero_position
 		simulation.explore(hero_position)
+		check_region()
 	walking = traveled != Vector2.ZERO
 	walk_time = fposmod(walk_time + delta, FRAMES_PER_DIRECTION / WALK_FPS) if walking else 0.0
 	rebuild()
@@ -1251,10 +1679,21 @@ func has_solid_ground(point: Vector2) -> bool:
 		return Mountains.cave_at(point) == cave
 	return simulation.has_solid_ground(point, tile_value)
 
+func check_region() -> void:
+	if winter_view.province!=province_at(hero_position):
+		survey_map.hide()
+		center = hero_position
+		scenery_origin = center
+		load_town()
+		setup_region_map()
+		chunks.clear()
+		painted_tiles = Rect2i()
+
 func apply_teleport(point: Vector2) -> void:
 	target_inspection.hide()
 	center = point if mountain_view.cave >= 0 else center + (point - hero_position)
 	hero_position = point
+	check_region()
 	walking = false
 	walk_time = 0.0
 	rebuild()
@@ -1297,8 +1736,12 @@ func next_facing() -> void:
 func position_hero() -> void:
 	if not hero.visible:
 		return
-	var disciple := simulation.admission.joined and disciple_frames.size() == 16
+	var yin_member:=WorldSimulation.Yin.joined(simulation) and not WorldSimulation.Yin.allied(simulation)
+	var disciple := (yin_member or simulation.admission.joined) and disciple_frames.size() == 16
 	var robe := WorldSimulation.Factions.ROBE if disciple and simulation.admission.crimson() else Color.WHITE
+	if disciple and simulation.admission.side() > WorldSimulation.Factions.CRIMSON:
+		robe = CoastalTown.Roster.SECTS[simulation.admission.side()-CoastalTown.Roster.CITY_COUNT].color
+	if yin_member:robe=YinPanel.ROBE
 	character_panel.scroll.portrait.self_modulate = robe
 	hero_status.portrait.self_modulate = robe
 	var portrait := disciple_frames[12] if disciple else frames[0]
@@ -1307,14 +1750,16 @@ func position_hero() -> void:
 		hero_status.set_portrait(portrait)
 	var seated := (simulation.hero_meditating or (simulation.hero.breaking_through() and not walking)) and lotus_poses.size() == 3
 	var height: float
-	hero.flip_h = disciple and robe_flip(facing, seated, walking)
+	var ride := simulation.society.transport.mode
+	var on_foot := walking and ride == Transport.Mode.FOOT
+	hero.flip_h = disciple and robe_flip(facing, seated, on_foot)
 	if disciple:
-		hero.texture = disciple_frames[robe_pose(facing, seated, walking, int(walk_time * WALK_FPS))]
+		hero.texture = disciple_frames[robe_pose(facing, seated, on_foot, int(walk_time * WALK_FPS))]
 		height = hero.texture.get_height()
 	elif seated:
 		hero.texture = lotus_poses[0]
 		height = hero.texture.get_height()
-	elif walking and not walk_heights.is_empty():
+	elif on_foot and not walk_heights.is_empty():
 		var step := int(walk_time * WALK_FPS) % FRAMES_PER_DIRECTION
 		hero.texture = walk_frames[facing * FRAMES_PER_DIRECTION + step]
 		height = walk_heights[facing]
@@ -1329,6 +1774,14 @@ func position_hero() -> void:
 	var recoil := clampf(1.0 - (simulation.elapsed - simulation.hero_hurt_at) / 0.26, 0.0, 1.0)
 	var lunge := clampf(1.0 - (simulation.elapsed - simulation.hero_strike_at) / 0.24, 0.0, 1.0) * 0.18
 	hero.position = hero_position - scenery_origin + simulation.hero_hurt_direction * recoil * 0.18 + simulation.hero_strike_direction * lunge
+	if ride == Transport.Mode.WAGON:
+		var t := simulation.society.transport
+		var key: Vector3i = t.tickets[Transport.HERO]
+		var leg: int = t.groups[key].leg
+		var road: PackedVector2Array = t.groups[key].road
+		show_transport(hero,ride,simulation.elapsed >= key.z,road[leg].x < road[leg-1].x,simulation.hero)
+	else:
+		show_transport(hero,ride,walking,facing == TownResident.Facing.WEST,simulation.hero)
 	hero.rotation = simulation.hero_strike_direction.x * lunge * 0.34
 	hero.modulate = robe.lerp(Color("ffab98"), recoil * 0.63)
 	facing_button.disabled = seated
@@ -1342,6 +1795,12 @@ func position_hero() -> void:
 	facing_button.position = Vector2(back.position.x - facing_button.size.x - 12, 30)
 
 func _input(event: InputEvent) -> void:
+	if path_panel.visible:
+		if path_panel.found_dialog.visible:return
+		if event is InputEventKey and event.pressed and not event.echo and (event.keycode in [KEY_ESCAPE,KEY_P] or event.physical_keycode==KEY_P):
+			path_panel.hide()
+			get_viewport().set_input_as_handled()
+		return
 	if event is InputEventMouse:
 		pointer = get_global_transform_with_canvas().affine_inverse() * event.position
 	elif event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_TAB or event.physical_keycode == KEY_TAB) and map_button.visible:
@@ -1375,6 +1834,31 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if terrain == null or not event is InputEventKey or not event.pressed:
 		return
 	var key: Key = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	if path_panel.visible:
+		accept_event()
+		return
+	if winter_view.atlas:
+		if key==KEY_ESCAPE and not event.echo:
+			winter_view.toggle()
+		accept_event()
+		return
+	if yin_panel.visible:
+		if key in [KEY_ESCAPE,KEY_Y] and not event.echo:yin_panel.hide()
+		accept_event()
+		return
+	if key==KEY_Y and hero.visible and town!=null and not event.echo and not conversation.visible:
+		character_panel.close_all()
+		yin_panel.open_panel(self)
+		accept_event()
+		return
+	if key==KEY_G and not event.echo and travel_button.visible:
+		show_crossing()
+		accept_event()
+		return
+	if key==KEY_P and not event.echo and path_button.visible:
+		toggle_path()
+		accept_event()
+		return
 	if survey_map.visible:
 		if key == KEY_ESCAPE and not event.echo:
 			survey_map.hide()
@@ -1415,8 +1899,17 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				return
 		if character_panel.any_open():
 			return
+		if key in [KEY_H,KEY_F] and not event.echo:
+			simulation.toggle_travel(Transport.Mode.HORSE if key == KEY_H else Transport.Mode.FLIGHT)
+			refresh_character()
+			accept_event()
+			return
 		if key == KEY_E and not event.echo:
-			interact_world()
+			if simulation.society.transport.mode == Transport.Mode.WAGON:
+				simulation.dismount()
+				simulation.hero_notice = "Ты вышел из каравана."
+			else:
+				interact_world()
 			accept_event()
 		return
 	var direction := Vector2i.ZERO
@@ -1444,8 +1937,13 @@ func rebuild() -> void:
 		return
 	area.position = Vector2(30, 96)
 	area.size = size - Vector2(60, 134)
+	if winter_view.visible:
+		winter_view.sync(center,display_tile(),simulation.elapsed/simulation.SECONDS_PER_DAY)
 	back.position = Vector2(size.x - 30 - back.get_minimum_size().x, 30)
 	map_button.position = Vector2(size.x - 30 - map_button.get_minimum_size().x, 62)
+	path_button.position=Vector2(map_button.position.x-path_button.get_minimum_size().x-10,62)
+	travel_button.position=Vector2(path_button.position.x-travel_button.get_minimum_size().x-10,62)
+	abode_layer.queue_redraw()
 	if area.size.x <= 0 or area.size.y <= 0:
 		return
 	dock.fit(area.get_rect())
@@ -1545,7 +2043,7 @@ func _draw() -> void:
 	var city := town.city_at(hero_position) if hero.visible and town != null else -1
 	if city >= 0:
 		heading = CoastalTown.CITY_NAMES[city]
-	elif hero.visible and town != null and hero_position.y < CoastalTown.GATE.y:
+	elif hero.visible and town != null and not winter_view.visible and hero_position.y < CoastalTown.GATE.y:
 		heading = CoastalTown.REGION_NAME
 		if hero_position.distance_to(CoastalTown.SECT_GATE) <= 15.0:
 			heading = CoastalTown.SECT_NAME
@@ -1553,8 +2051,19 @@ func _draw() -> void:
 			heading = CoastalTown.CRIMSON_NAME
 		elif CoastalTown.VILLAGE_BOUNDS.has_point(hero_position):
 			heading = CoastalTown.VILLAGE_NAME
+		elif hero_position.distance_to(CoastalTown.ANCIENT_RING) <= 12.0:
+			heading = CoastalTown.RING_NAME
 		elif hero_position.distance_to(CoastalTown.RUINS) <= 9.0:
 			heading = "Руины у развилки"
+		for place: Vector2 in CoastalTown.RUIN_SITES:
+			if place!=CoastalTown.RUINS and hero_position.distance_to(place)<=9:
+				heading=CoastalTown.RUIN_SITES[place]
+		for village in CoastalTown.HAMLETS+frontier_villages():
+			if hero_position.distance_to(village.point)<=17:
+				heading=village.name
+		for side in CoastalTown.Roster.sect_ids:
+			if hero_position.distance_to(CoastalTown.Roster.court(side))<=17:
+				heading=CoastalTown.Roster.sect_names[side-CoastalTown.Roster.CITY_COUNT]
 	if hero.visible and landscape != null and city < 0:
 		for site in Landscape.SITES:
 			if hero_position.distance_squared_to(site.point) <= 100.0:
@@ -1568,15 +2077,17 @@ func _draw() -> void:
 	var pixels := display_tile()
 	var location_point := Mountains.surface(hero_position) if hero.visible else center
 	var coordinates := "%.3f / %.3f км" % [location_point.x / 1000.0, location_point.y / 1000.0]
-	map_button.tooltip_text = coordinates
-	var location := simulation.clock_text()
+	map_button.tooltip_text = coordinates + "\n" + simulation.clock_text()
+	var location := simulation.clock_text(true)
 	if not hero.visible or not map_button.visible:
 		location = coordinates + "    ·    " + location
 	if city >= 0:
-		location += "    ·    Жители %d / %d" % [simulation.city_population(city), simulation.CITY_CAPACITIES[city]]
+		location += "    ·    Жители %d / %d" % [simulation.city_population(city), simulation.society.capacity[city]]
 	elif hero.visible and town != null and hero_position.y > CoastalTown.GATE.y:
 		location += "    ·    Ворота к северу"
 	var location_width := map_button.position.x - 42 if map_button.visible else -1.0
+	if path_button.visible:
+		location_width=(travel_button.position.x if travel_button.visible else path_button.position.x)-42
 	draw_string(font, Vector2(31, 78), location, HORIZONTAL_ALIGNMENT_LEFT, location_width, 14, MUTED)
 	var meters := 20
 	if pixels <= 4.0:
@@ -1597,6 +2108,14 @@ func _draw() -> void:
 		var interaction_hint := world_interaction_hint()
 		if not interaction_hint.is_empty():
 			hint = "E — " + interaction_hint + "   ·   WASD / стрелки — ходьба"
+	if hero.visible:
+		var travel := simulation.travel_hint()
+		if not travel.is_empty() and (simulation.society.transport.mode == Transport.Mode.WAGON or (nearby_resident == null and world_interaction_hint().is_empty())):
+			hint = travel
+	if hero.visible and simulation.crossing!=null and simulation.crossing.nearby(hero_position).is_finite():
+		hint = "G — переход между областями   ·   "+hint
+	elif hero.visible and simulation.crossing!=null and minf(hero_position.distance_to(simulation.crossing.Routes.CRANE_EXIT),hero_position.distance_to(simulation.crossing.Routes.WINTER_EXIT))<=5:
+		hint = "Только выход · G — найти обратный путь"
 	if conversation.visible:
 		hint = "Esc — закончить разговор"
 	elif survey_map.visible:
@@ -1604,14 +2123,25 @@ func _draw() -> void:
 	draw_footer(font, hint)
 
 func world_interaction_hint() -> String:
+	var branch=WorldSimulation.Yin.branch(simulation)
+	if branch!=null and hero_position.distance_to(branch.yin.point)<=22:return "Y · Секта Трупа Инь"
+	var legend := simulation.legend_hint(hero_position)
+	if not legend.is_empty():
+		return legend
 	if town == null:
 		return ""
+	var adventure := simulation.society.expeditions.hint(simulation)
+	if not adventure.is_empty():
+		return adventure
+	var mine := simulation.mine_hint()
+	if not mine.is_empty():
+		return mine
 	var mountain := simulation.mountain_hint()
 	if not mountain.is_empty() or simulation.current_cave() >= 0:
 		return mountain
 	var keeper := simulation.portal_keeper_at(hero_position)
 	if keeper != null:
-		return "управляющий порталом · " + keeper.person_name
+		return "портал, лошади и караваны · " + keeper.person_name
 	for city in town.portals.size():
 		if town.arenas[city].grow(1.0).has_point(hero_position) and simulation.duel_opponent == null:
 			return "вызвать на дуэль"

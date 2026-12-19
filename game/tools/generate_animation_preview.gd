@@ -23,9 +23,13 @@ func _initialize() -> void:
 func run() -> void:
 	var output := ProjectSettings.globalize_path("res://../animation-previews.html").simplify_path()
 	var args := OS.get_cmdline_user_args()
+	var lake_only := args.has("--belozerye")
+	if lake_only:
+		args.remove_at(args.find("--belozerye"))
+		output = ProjectSettings.globalize_path("res://../belozerye-previews.html").simplify_path()
 	if not args.is_empty():
 		if args.size() != 1 or not args[0].begins_with("--output=") or args[0].length() <= 9:
-			printerr("Usage: godot --path game --script res://tools/generate_animation_preview.gd -- [--output=PATH]")
+			printerr("Usage: godot --path game --script res://tools/generate_animation_preview.gd -- [--belozerye] [--output=PATH]")
 			quit(2)
 			return
 		var destination := args[0].trim_prefix("--output=")
@@ -56,18 +60,31 @@ func run() -> void:
 	detail.tile_pixels = 32.0
 
 	var clips: Array[Dictionary] = []
-	clips.append(await record_hero_walk())
-	for realm in Cultivation.STAGES.size():
-		clips.append(await record_meditation(realm, false))
-		clips.append(await record_meditation(realm, true))
-	for realm in Cultivation.HIGHEST_MANUAL_STAGE:
-		clips.append(await record_breakthrough(realm))
-	clips.append(await record_basic_attack())
+	if not lake_only:
+		clips.append(await record_hero_walk())
+		for realm in Cultivation.STAGES.size():
+			clips.append(await record_meditation(realm, false))
+			clips.append(await record_meditation(realm, true))
+		for realm in Cultivation.HIGHEST_MANUAL_STAGE:
+			clips.append(await record_breakthrough(realm))
+		clips.append(await record_basic_attack())
 	for id in Cultivation.ABILITY_LAYOUT.size():
-		clips.append(await record_ability(id))
-	clips.append(await record_wildlife("wolf"))
-	clips.append(await record_wildlife("bear"))
-	clips.append(await record_resident_walk())
+		var book:=Cultivation.ability_manual(id)
+		if lake_only and book not in Cultivation.LAKE_BOOKS:
+			continue
+		var clip:=await record_ability(id)
+		if not clip.is_empty() and book in Cultivation.LAKE_BOOKS:
+			var icon:=preload("res://wanderer_scroll_style.gd").technique_ability_icon(id)
+			clip.icon=Marshalls.raw_to_base64(icon.get_image().save_png_to_buffer())
+			if lake_only:
+				clip.category=Cultivation.MANUALS[book].name
+		clips.append(clip)
+	if not lake_only:
+		for item in Cultivation.Equipment.ACTIVE:
+			clips.append(await record_artifact(item))
+		clips.append(await record_wildlife("wolf"))
+		clips.append(await record_wildlife("bear"))
+		clips.append(await record_resident_walk())
 	for clip in clips:
 		if clip.is_empty():
 			fail("Godot did not capture an animation. Check the renderer and region 17 assets.")
@@ -184,12 +201,30 @@ func record_breakthrough(realm: int) -> Dictionary:
 	detail.hero_status.visible = status_visible
 	return clip if cultivator.realm() == realm + 1 else {}
 
+func record_artifact(item: int) -> Dictionary:
+	simulation.hero = Cultivation.new(41)
+	simulation.abilities = Abilities.new()
+	simulation.flights.clear()
+	simulation.hero.gear.owned[item] = 1
+	if not simulation.hero.gear.equip(simulation.hero,item):
+		return {}
+	var point := Vector2(Town.SPAWN)
+	place_hero(point,point+Vector2(1.6,-1.7))
+	var simulate := func(frame: int) -> void:
+		if frame == 7:
+			simulation.launch_artifacts(null,&"training")
+		if frame>0:
+			simulation.advance(SECONDS_PER_FRAME)
+		detail.ability_effects.queue_redraw()
+	var clip := await capture(Cultivation.Equipment.NAMES[item],"Артефакты","Вылет, удар и возвращение",FPS*2,simulate)
+	return clip if simulation.abilities.target_hp < Abilities.TARGET_HP else {}
+
 func record_ability(id: int) -> Dictionary:
 	var ability := Cultivation.ability_definition(id)
 	var manual := Cultivation.ability_manual(id)
 	var kind := Cultivation.ability_kind(id)
 	var defence := kind == Cultivation.AbilityType.DEFENCE
-	var level := maxi(Cultivation.MANUALS[manual].ceiling - 9, Cultivation.ABILITY_UNLOCK_LEVELS[kind])
+	var level := maxi(Cultivation.MANUALS[manual].ceiling - 9, Cultivation.unlock_at(id))
 	simulation.hero = Cultivation.new(level, 1.0, false)
 	simulation.hero.manual_levels[manual] = level
 	simulation.hero.select_manual(manual)
@@ -199,7 +234,14 @@ func record_ability(id: int) -> Dictionary:
 	if kind in [Cultivation.AbilityType.MOVEMENT, Cultivation.AbilityType.ESCAPE]:
 		return await record_teleport(id)
 	var point := Vector2(Town.SPAWN)
-	place_hero(point, point + Vector2(1.6, -1.7))
+	var previous_scale: float = detail.tile_pixels
+	if kind == Cultivation.AbilityType.ATTACK and ability.get("range",10) < 4.5:
+		point = Abilities.TARGET_POINT + Vector2(-3,1)
+	if kind in [Cultivation.AbilityType.AREA,Cultivation.AbilityType.RITUAL]:
+		detail.tile_pixels = 93.0/ability.range
+		place_hero(point,point)
+	else:
+		place_hero(point, point + Vector2(1.6, -1.7))
 	var direction := (Abilities.TARGET_POINT + Abilities.TARGET_OFFSET - point - Abilities.PROJECTILE_OFFSET).normalized()
 	if not simulation.begin_ability(id, direction):
 		return {}
@@ -211,7 +253,9 @@ func record_ability(id: int) -> Dictionary:
 			simulation.advance(SECONDS_PER_FRAME)
 		detail.ability_effects.queue_redraw()
 	var school: String = Cultivation.MANUALS[manual].name
-	return await capture(ability.name, "Умения", school + " · " + Cultivation.ABILITY_TYPES[kind], ceili(duration * FPS), simulate)
+	var clip := await capture(ability.name, "Умения", school + " · " + Cultivation.ABILITY_TYPES[kind], ceili(duration * FPS), simulate)
+	detail.tile_pixels = previous_scale
+	return clip
 
 func record_teleport(id: int) -> Dictionary:
 	var passive := Cultivation.ability_kind(id) == Cultivation.AbilityType.ESCAPE
@@ -219,17 +263,21 @@ func record_teleport(id: int) -> Dictionary:
 	var point := Abilities.TARGET_POINT + Vector2.RIGHT * 5.0 if passive else TOWN_CENTER
 	var direction := Vector2.LEFT if away else Vector2.RIGHT
 	var reach: float = simulation.hero.ability_range(id)
-	var destination: Vector2 = simulation.teleport_landing(point, direction, reach)
+	var stationary := passive and Cultivation.ability_manual(id)==Cultivation.OAK
+	var destination: Vector2 = point if stationary else simulation.teleport_landing(point, direction, reach)
 	if not destination.is_finite():
 		return {}
 	var camera := (Abilities.TARGET_POINT if passive else point).lerp(destination, 0.5)
 	var previous_scale: float = detail.tile_pixels
 	detail.tile_pixels = minf(12.0 if passive else 16.0, 325.0 / (reach + (5.0 if passive else 0.0)))
+	if stationary:
+		detail.tile_pixels=29.0
+		camera=point+Vector2.UP
 	detail.face_direction(direction)
 	place_hero(point, camera)
 	if passive:
 		simulation.hero.qi = 0.0
-		simulation.hero.hp = simulation.hero.max_hp() * 0.26
+		simulation.hero.hp = simulation.hero.max_hp() * 0.251
 		simulation.abilities.response_remaining = 0.48
 	elif not simulation.begin_ability(id, direction):
 		return {}
@@ -244,10 +292,14 @@ func record_teleport(id: int) -> Dictionary:
 	var caption := "Против курсора" if away else "К курсору"
 	if passive:
 		caption = "Пассивный побег"
-	var clip := await capture(ability.name, "Умения", "%s · %s · %.0f м" % [school, caption, point.distance_to(destination)], ceili(1.35 * FPS), simulate)
+	var description: String = school+" · Щит на 3000 урона" if stationary else "%s · %s · %.0f м" % [school, caption, point.distance_to(destination)]
+	var clip := await capture(ability.name, "Умения", description, ceili(1.35 * FPS), simulate)
 	detail.tile_pixels = previous_scale
 	# A preview must show a real cast or escape that reaches its landing point.
-	return clip if simulation.hero_point == destination else {}
+	if simulation.hero_point != destination or (stationary and simulation.abilities.lake.bastion<=0):
+		printerr("No landing for ",ability.name," · ",simulation.hero_point," vs ",destination)
+		return {}
+	return clip
 
 func record_wildlife(kind: String) -> Dictionary:
 	var wildlife = simulation.wildlife
@@ -346,6 +398,8 @@ func capture(title: String, category: String, caption: String, count: int, step:
 	var crop := Rect2i(Vector2i(center) - Vector2i(Vector2(FRAME_SIZE) * 0.5), FRAME_SIZE)
 	for frame in count:
 		step.call(frame)
+		detail.hero_activity.hide()
+		detail.hero_status.hide()
 		await RenderingServer.frame_post_draw
 		var pixels := root.get_texture().get_image()
 		if pixels == null or not Rect2i(Vector2i.ZERO, pixels.get_size()).encloses(crop):

@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Town = preload("res://region17_town.gd")
 const MAGIC := 0x58585356
 const VERSION := 1
 const HASH_SIZE := 32
@@ -11,6 +12,9 @@ static func path_for(directory: String, source: String, seed: String) -> String:
 	var map_path := source.simplify_path().replace("\\", "/")
 	if OS.get_name() == "Windows":
 		map_path = map_path.to_lower()
+	if seed == Town.SEED:
+		# Keep pre-state campaigns in a separate save slot.
+		map_path += "#" + Town.Network.LAYOUT + "-provinces-6"
 	return directory.path_join(map_path.sha256_text().left(24)).path_join(seed.sha256_text().left(20) + ".sav")
 
 static func write(path: String, snapshot: Dictionary, rotate_backup := true) -> Error:

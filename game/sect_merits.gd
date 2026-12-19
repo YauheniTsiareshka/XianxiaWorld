@@ -14,7 +14,7 @@ const TASKS := [
 const BAND_DEFEATED := 2.0
 const INNER_THRESHOLD := 100
 const PRACTICE_TIME := 20.0
-const MEDICINE_COSTS := [15, 20]
+const MEDICINE_COSTS := {0:15, 1:20, 4:60}
 const BOOK_COST := 80
 
 var earned := 0

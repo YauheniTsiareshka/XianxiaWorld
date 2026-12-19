@@ -2,8 +2,18 @@ extends RefCounted
 
 const Resident = preload("res://town_resident.gd")
 const Town = preload("res://region17_town.gd")
-# Eastern grove, southern woodland and the forest east of Jade Crane.
-const FORESTS := [6, 4, 7]
+# Authored destinations use stable roster keys. Additional towns use
+# their local forest camp, both for navigation and arrival detection.
+const FORESTS := {"white":6, "black":4, "jade":7}
+
+static func camp(city: int) -> Vector2:
+	return Town.Roster.CITIES[city].portal + (Vector2(35,-65) if city==0 else Vector2(34,95))
+
+static func forest_area(city: int) -> Rect2:
+	var key: String=Town.Roster.CITIES[city].key
+	if FORESTS.has(key):
+		return Rect2(Town.FOREST_PATCHES[FORESTS[key]])
+	return Rect2(camp(city)-Vector2(32,32),Vector2(64,64))
 
 # Prefer the guard closest to the south gate. A guard out of town cannot answer.
 static func officer(s, city: int) -> Resident:
@@ -29,7 +39,7 @@ static func vacancy(s, p: Resident, slots: PackedInt32Array, guard: Resident) ->
 		if guard == null:
 			continue
 		var packet: Dictionary = s.news.latest(guard.home_city, city)
-		if packet.get("beds", -1) > reported and packet.at >= s.now - s.WorldNews.RUMOR_DAYS * s.DAY:
+		if packet.get("beds", -1) > reported and s.WorldNews.fresh(packet,s.now - s.WorldNews.RUMOR_DAYS * s.DAY):
 			reported = packet.beds
 			best = city
 	return best
@@ -175,7 +185,7 @@ static func disperse(s, p: Resident, city: int, guard: Resident) -> void:
 	var center: Vector2 = s.forest_camp(city)
 	if city != 1:
 		path.append(Vector2(area.end.x + 6.0 + lane, gate.y + 8.0 + lane))
-		center = Vector2(Town.FOREST_PATCHES[FORESTS[city]].get_center())
+		center = forest_area(city).get_center().floor()
 	var id: int = s.all_people.find(p)
 	var offset := Vector2(posmod(id * 17, 43) - 21, posmod(id * 13, 47) - 23)
 	path.append(center + offset)
@@ -186,7 +196,7 @@ static func reached_forest(p: Resident, target: Vector2) -> bool:
 		return true
 	# The exact tree is not important once a camp blocks the way inside
 	# this forest. Keep the assigned destination while the path is clear.
-	var forest := Rect2(Town.FOREST_PATCHES[FORESTS[p.market_city]])
+	var forest := forest_area(p.market_city)
 	return p.walk_detour_attempts > 0 and forest.grow(-5.0).has_point(p.point)
 
 static func exit_target(s, p: Resident, target: Vector2) -> Vector2:
@@ -221,7 +231,7 @@ static func in_forest(s, p: Resident) -> void:
 	p.role = "Изгнанник"
 	var seeks_sect := p.personality.contains("собирать ци") or posmod(p.person_name.hash(), 4) == 0
 	if seeks_sect:
-		if s.apply_to_sect(p, s.preferred_school(p)):
+		if s.apply_to_preferred_school(p):
 			p.activity = "Идёт на испытание · " + p.admission.sect_name()
 			return
 	p.task = &"band_seek"

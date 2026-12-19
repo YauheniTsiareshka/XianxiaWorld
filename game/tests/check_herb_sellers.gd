@@ -36,7 +36,7 @@ func check_sales() -> void:
 	person.spirit_herbs[1] = 3
 	var initial: int = person.silver
 	shop.funds[1] = 3000
-	soc.advance(0.1, sim.elapsed + 0.1, null)
+	soc.seek_herb_sellers(null)
 	check(person.task == &"sell_herbs" and not person.path.is_empty(), "Walk to the local alchemist without a job")
 	check(other.task != &"sell_herbs" and reserved.task != &"sell_herbs", "One seller per shop and no contract diversion")
 	check(person.silver == initial and person.herbs[3] == 2, "No remote sale")
@@ -74,16 +74,11 @@ func check_disciple() -> void:
 	sim.market.funds[0] = 1000
 	var initial: int = pupil.silver
 	var bid: int = sim.market.herb_quote(0, 4, 1).total
-	soc.advance(0.1, sim.elapsed + 0.1, null)
+	soc.seek_herb_sellers(null)
 	check(pupil.task == &"sell_herbs", "Free disciple brings mountain herbs to White Crane")
 	if pupil.task != &"sell_herbs":
 		return
-	for i in 1600:
-		soc.index_gate_traffic()
-		soc.move_person(pupil, 0.25)
-		soc.decide(pupil, 0, 8.0)
-		if pupil.task == &"sect":
-			break
+	walk_round_trip(pupil, 0)
 	check(pupil.spirit_herbs[0] == 0 and pupil.silver == initial + bid, "Disciple received silver")
 	check(pupil.task == &"sect" and pupil.point.distance_to(sim.town.SECT_COURT) < 8, "Return to sect")
 	pupil.spirit_herbs[1] = 1
@@ -93,21 +88,28 @@ func check_disciple() -> void:
 	soc.seek_herb_sellers(null)
 	check(pupil.task == &"sell_herbs", "Try again tomorrow")
 	sim.market.funds[0] = 0
-	for i in 1600:
-		soc.index_gate_traffic()
-		soc.move_person(pupil, 0.25)
-		soc.decide(pupil, 1, 8.0)
-		if pupil.task == &"sect":
-			break
+	walk_round_trip(pupil, 1)
 	check(pupil.task == &"sect" and pupil.spirit_herbs[1] == 1 and pupil.silver == initial + bid, "Come home with unsold harvest when funds run out")
+
+func walk_round_trip(pupil, day: int) -> void:
+	var soc := sim.society
+	# Keep short steps at the gates and counter. The road to the relocated
+	# sect now spans kilometres, so allow longer steps in the countryside.
+	for i in 16000:
+		soc.index_gate_traffic()
+		var local: bool = pupil.point.distance_to(sim.town.portals[0]) < 520 or pupil.point.distance_to(sim.town.SECT_COURT) < 40
+		soc.move_person(pupil, 0.25 if local else 20.0)
+		soc.decide(pupil, day, 8.0)
+		if pupil.task == &"sect":
+			return
 
 func check_waiters() -> void:
 	var soc := sim.society
 	for i in sim.town.CULTIVATION_SEATS:
 		cultivator(sim.town.cultivation_seat(1, i))
 	var counter := soc.office_holder(1, &"alchemist").point + soc.SHOP_COUNTER_OFFSET
-	var person = cultivator(Vector2(24690, 84595.84))
-	var second = cultivator(Vector2(24689.6, 84594.63))
+	var person = cultivator(counter + Vector2(1.0, 0.4))
+	var second = cultivator(counter + Vector2(-1.0, 0.4))
 	soc.index_gate_traffic()
 	for p in [person, second]:
 		soc.cultivate_in_town(p, 1)

@@ -4,6 +4,7 @@ signal continue_requested
 signal new_game_requested
 
 const WorldData = preload("res://world_data.gd")
+const Calendar = preload("res://world_calendar.gd")
 const Traits = preload("res://spiritual_traits.gd")
 const Cultivation = preload("res://cultivation_state.gd")
 const OCEAN := Color("16282e")
@@ -163,7 +164,7 @@ func configure(map_ready: bool, day: int, save_present: bool, message := "") -> 
 	new_game_button.disabled = not map_ready
 	save_info.text = message
 	if message.is_empty() and day > 0:
-		save_info.text = "Сохранение · день %d" % day
+		save_info.text = "Сохранение · день %d\n%s" % [day, Calendar.date_text(day - 1)]
 	elif message.is_empty() and map_ready:
 		save_info.text = "Сохранений пока нет"
 	if get_viewport().gui_get_focus_owner() == null:

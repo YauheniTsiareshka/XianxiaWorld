@@ -1,10 +1,13 @@
 extends RefCounted
 
+const Roster = preload("res://crane_settlements.gd")
+
 signal combat_detected(from: Vector2, to: Vector2)
 
 const Terrain = preload("res://terrain_generator.gd")
 const Town = preload("res://region17_town.gd")
 const Admission = preload("res://sect_admission.gd")
+const Yin=preload("res://yin_hero.gd")
 const Merits = preload("res://sect_merits.gd")
 const TownResident = preload("res://town_resident.gd")
 const BuildingInterior = preload("res://building_interior.gd")
@@ -12,20 +15,26 @@ const Cultivation = preload("res://cultivation_state.gd")
 const HeroAbilities = preload("res://hero_abilities.gd")
 const Market = preload("res://region_market.gd")
 const Society = preload("res://region_society.gd")
+const Distant = preload("res://distant_regions.gd")
 const Factions = preload("res://regional_factions.gd")
 const Memory = preload("res://hero_memory.gd")
 const WorldNews = preload("res://world_news.gd")
 const TALK_RANGE := 2.4
 const Wildlife = preload("res://region_wildlife.gd")
 const Mountains = preload("res://mountain_sites.gd")
+const Sense = preload("res://spirit_sense.gd")
 const BeastLoot = preload("res://beast_loot.gd")
 const Snapshot = preload("res://snapshot_fields.gd")
 const SECONDS_PER_DAY := Society.DAY
+const Calendar = preload("res://world_calendar.gd")
+const Life = preload("res://lifespan.gd")
+var hero_life := Life.new()
+var ended_by_breakthrough := false
 const LEGACY_SECONDS_PER_DAY := 60.0
 const START_TIME := SECONDS_PER_DAY / 3.0
 const FOOT_RADIUS := 0.20
 const STARTING_SILVER := Society.ARRIVAL_SILVER
-const CITY_CAPACITIES := Society.CAPACITIES
+static var CITY_CAPACITIES := Society.CAPACITIES
 const FOG_CELL_SIZE := 32.0
 const REACH := 3.2
 const PORTAL_ARRIVAL_OFFSET := Vector2(0, 4.0)
@@ -37,6 +46,7 @@ const STRIKE_WINDUP := 0.28
 const COMBAT_VISUAL_LIFETIME := 0.74
 const COMBAT_CUES := [&"windup", &"npc_cast", &"npc_projectile", &"npc_impact", &"npc_guard", &"npc_teleport", &"beast_windup", &"slash", &"pulse",
 	&"impact", &"qi_impact", &"hero_impact", &"hero_qi_impact", &"training_hit"]
+const Transport = preload("res://road_transport.gd")
 const SAVE_FIELDS := [
 	"elapsed", "hero_point", "hero_meditating", "meditation_ability", "hero_greeted", "hero_notice",
 	"silver", "scrolls", "medicines", "herbs", "herb_contract", "qi_pill_chain", "last_qi_pill_at",
@@ -51,6 +61,23 @@ var building_interiors: Array[BuildingInterior] = []
 var residents: Array[TownResident] = []
 var market := Market.new()
 var society := Society.new()
+const Province = preload("res://settled_province.gd")
+var provinces := {}
+const RegionContext=preload("res://region_context.gd")
+var context:=RegionContext.new()
+
+func region_at(point:Vector2) -> int:
+	return context.region_at(point)
+
+var crossing: Province.Crossing:
+	get:
+		return provinces[Terrain.Winter.ID].crossing if town!=null and provinces.has(Terrain.Winter.ID) else null
+const Migration=preload("res://regional_migration.gd")
+var migration:=Migration.new()
+var distant := Distant.new()
+var relations: Distant.Relations:
+	get: return distant.relations
+var region_layout: Array = []
 var wildlife := Wildlife.new()
 var elapsed := START_TIME
 var hero := Cultivation.new(1, 1.0, false)
@@ -74,6 +101,11 @@ var medicines := PackedInt32Array([0, 0, 0, 0, 0])
 var herbs := PackedInt32Array([0, 0, 0, 0])
 var spirit_herbs := Mountains.empty_stock()
 var mountain_days := Mountains.new_harvest()
+const Mines = Society.Mines
+var ore := Mines.empty()
+var wares := Society.Specialties.empty()
+var mining_site := -1
+var mining_until := 0.0
 var beast_materials := BeastLoot.empty()
 var herb_contract := -1
 var herb_contract_kind := Market.Job.COMMON
@@ -91,6 +123,9 @@ var news: WorldNews:
 	get: return society.news
 var world_events_revision := 0
 var pending_strikes: Dictionary[TownResident, Dictionary] = {}
+const Equipment = Cultivation.Equipment
+const Flight = preload("res://spirit_flight.gd")
+var flights: Array[Flight] = []
 var resident_fights: Dictionary[TownResident, ResidentFight] = {}
 
 class ResidentFight:
@@ -108,6 +143,14 @@ var hero_strike_at := -INF
 var hero_strike_direction := Vector2.ZERO
 var rng := RandomNumberGenerator.new()
 
+func connect_souls() -> void:
+	var north=Yin.branch(self)
+	if north==null:return
+	var archive=north.yin.transfers
+	for area in provinces.values():area.bodies.receiver=archive
+	migration.bodies.receiver=archive
+	society.bodies.receiver=archive
+
 func load_map(world: Dictionary) -> void:
 	terrain = Terrain.new(world)
 	town = Town.from_world(world, terrain) as Town
@@ -123,12 +166,27 @@ func load_map(world: Dictionary) -> void:
 	if seed == world.seed:
 		return
 	seed = world.seed
+	hero_life.start_hero(seed)
+	ended_by_breakthrough = false
 	rng.seed = int(seed)
 	elapsed = START_TIME
+	region_layout = world.regions
+	distant = Distant.new()
+	provinces.clear()
+	for id in terrain.provinces:
+		provinces[id] = Province.new(terrain.provinces[id],floori(elapsed/SECONDS_PER_DAY))
+	distant.setup(region_layout, int(seed), elapsed / SECONDS_PER_DAY, SECONDS_PER_DAY, Town.REGION if town != null else -1, provinces.keys())
+	regional_day=null
+	migration=Migration.new()
+	migration.setup(region_layout,terrain.coast,distant)
+	context.build(town,provinces,migration)
 	hero = Cultivation.new(1, 1.0, false)
+	hero.gear.owned[0] = 1
+	hero.gear.owned[Equipment.JADE] = 1
 	abilities = HeroAbilities.new()
 	market = Market.new()
 	society = Society.new()
+	connect_souls()
 	wildlife = Wildlife.new()
 	hero_point = Vector2(Town.SPAWN)
 	admission = Admission.new()
@@ -144,6 +202,9 @@ func load_map(world: Dictionary) -> void:
 	herbs = PackedInt32Array([0, 0, 0, 0])
 	spirit_herbs = Mountains.empty_stock()
 	mountain_days = Mountains.new_harvest()
+	ore = Mines.empty()
+	wares = Society.Specialties.empty()
+	mining_site = -1
 	beast_materials = BeastLoot.empty()
 	herb_contract = -1
 	herb_contract_kind = Market.Job.COMMON
@@ -162,7 +223,9 @@ func load_map(world: Dictionary) -> void:
 	residents = []
 	if town != null:
 		initialize_region(society, market, wildlife)
+		society.now = elapsed
 		society.manual_sites.generate(town, region_outline, is_regional_land)
+		society.grove.setup(town, is_regional_land, society.manual_sites.star_seed)
 		residents = society.living
 		bind_combat()
 	explore(hero_point)
@@ -178,26 +241,77 @@ func initialize_region(population: Society, shops: Market, animals: Wildlife) ->
 	animals.beast_defeated.connect(add_beast_remains)
 	animals.attack_started.connect(record_beast_windup)
 	population.setup(town, shops, animals, is_regional_land, queue_resident_strike, combat_status, int(seed), building_interiors)
+	population.geography=context
 	population.npc_attack = queue_npc_attack
 	population.npc_guard_hit = resident_guard_hit
 	population.npc_escape = try_resident_escape
 	population.mountain_days = mountain_days
 	population.orders.hero = merits
+	population.hero_profile = current_hero
+	population.hero_age = current_hero_age
+	population.economy.dissolved.connect(lose_school)
+	population.families.hero_inherits.connect(receive_estate)
 	population.order_notice.connect(show_order_notice)
 	population.event_recorded.connect(record_world_event)
 	population.news_recorded.connect(record_news)
 	population.combat_visual.connect(record_combat_visual)
 
 func bind_combat() -> void:
+	if crossing!=null:
+		society.border_response=crossing.border.response
+		crossing.siege.vault=society.raid_objective(0,"treasury")
+		society.border_response.city_alert=crossing.siege.alarms[0]*society.DAY
 	abilities.region_targets = region_target
 	abilities.region_strike = region_strike
 	abilities.region_damage = region_damage
 	abilities.area_damage = area_strike
+	abilities.lake.connect_world(self)
+
+const RegionalDay=preload("res://regional_day.gd")
+const DAILY_US:=2400
+var regional_day:RegionalDay
+var realtime_step:=false
+var last_slice:=-1
+
+func advance_frame(delta:float,speaker:TownResident=null) -> void:
+	realtime_step=true
+	advance(delta,speaker)
+	realtime_step=false
+
+func advance_regions(budget_us:=0) -> void:
+	var date := elapsed / SECONDS_PER_DAY
+	var until:=Time.get_ticks_usec()+budget_us
+	while regional_day!=null or migration.day<floori(date):
+		if regional_day==null:regional_day=RegionalDay.new(self)
+		if regional_day.step(self):regional_day=null
+		if budget_us>0 and regional_day!=null and Time.get_ticks_usec()>=until:return
+	distant.advance(date)
+
+func province_news(area:Province,count:int) -> void:
+	if area.lake:
+		for note in area.legends.events:
+			record_world_event(note)
+		area.legends.events.clear()
+	if area.crossing==null:return
+	var arrivals := area.crossing.south_visits-count
+	if arrivals>0:
+		var names := PackedStringArray()
+		for guest in area.crossing.explorers:
+			if area.crossing.explorers[guest]+area.crossing.walk_days(guest)==area.day:
+				names.append(area.people[guest].name)
+		var who := ", ".join(names) if names.size()==arrivals else "Путешественники · %d" % arrivals
+		record_world_event("Из Вечной Зимы через древнюю формацию · "+who)
 
 func save_state() -> Dictionary:
+	advance_regions()
+	if crossing!=null:
+		crossing.prune(society)
+	var saved_provinces := {}
+	for id in provinces:
+		saved_provinces[id] = provinces[id].save_state()
 	var region := {}
 	if town != null:
-		region = {"society": society.save_state(), "wildlife": wildlife.save_state(society.all_people)}
+		region = {"layout": Town.Network.LAYOUT, "society": society.save_state(), "wildlife": wildlife.save_state(society.all_people)}
 		if duel_opponent != null and duel_opponent.alive and resident_fights.has(duel_opponent):
 			var fight := resident_fights[duel_opponent]
 			if fight.duel:
@@ -213,15 +327,19 @@ func save_state() -> Dictionary:
 		"fields": fields,
 		"rng_state": rng.state,
 		"hero": hero.save_state(),
+		"hero_life": hero_life.save_state(),
 		"admission": admission.save_state(),
 		"merits": merits.save_state(),
 		"abilities": abilities.save_state(),
 		"market": market.save_state(),
+		"wares":wares.duplicate(),"ore":ore.duplicate(),
 		"beast_materials": beast_materials.duplicate(),
 		"spirit_herbs": spirit_herbs.duplicate(), "mountain_days": mountain_days.duplicate(),
 		"world_events": world_events.duplicate(),
 		"news": news.save_state(),
 		"region": region,
+		"migration":migration.save_state(),"provinces": saved_provinces, "region_wars":relations.wars.duplicate(),
+		"distant": distant.areas.duplicate(true),
 		"black_crane_layout": true,
 		"duel_opponent": society.all_people.find(duel_opponent) if duel_opponent != null else -1,
 	}
@@ -249,7 +367,9 @@ func restore_state(state: Variant) -> bool:
 		if day > int(fields.elapsed / saved_day_length) + Mountains.REGROW_DAYS:
 			return false
 	var saved_materials: Variant = BeastLoot.restore_stack(state.get("beast_materials", BeastLoot.empty()))
-	if saved_materials == null:
+	var saved_ore: Variant = Mines.unpack(state.get("ore",Mines.empty()))
+	var saved_wares: Variant = state.get("wares",Society.Specialties.empty())
+	if saved_materials == null or not Mines.valid(saved_ore) or not TownResident.valid_stack(saved_wares,2):
 		return false
 	var opponent_index: Variant = state.get("duel_opponent")
 	if not opponent_index is int or opponent_index < -1:
@@ -276,7 +396,7 @@ func restore_state(state: Variant) -> bool:
 	if restored_admission.progress > 0.0 and (not fields.hero_meditating or fields.meditation_ability >= 0 or not restored_admission.at_trial(fields.hero_point)):
 		return false
 	var region: Variant = state.get("region")
-	if not region is Dictionary:
+	if not region is Dictionary or (town != null and region.get("layout") != Town.Network.LAYOUT):
 		return false
 	var restored_society := Society.new()
 	var restored_wildlife := Wildlife.new()
@@ -284,6 +404,10 @@ func restore_state(state: Variant) -> bool:
 		initialize_region(restored_society, restored_market, restored_wildlife)
 		restored_society.orders.hero = restored_merits
 		if not restored_society.restore_state(region.get("society")) or not restored_wildlife.restore_state(region.get("wildlife"), restored_society.all_people):
+			return false
+		if not restored_society.expeditions.lives.valid_contracts(restored_society,restored_hero):
+			return false
+		if restored_society.transport.mode == Transport.Mode.WAGON and (fields.hero_meditating or restored_hero.hp <= 0):
 			return false
 		if not restored_society.manual_sites.restore(fields.get("manual_sites"), saved_manual):
 			return false
@@ -313,16 +437,73 @@ func restore_state(state: Variant) -> bool:
 		return false
 	if restored_society.hero_oath.city >= 0 and restored_hero.manual_levels[restored_society.hero_oath.book] == 0:
 		return false
-	if restored_admission.joined:
-		restored_society.factions.hero = Factions.CRIMSON if restored_admission.crimson() else Factions.BRANCHES
-	elif restored_society.factions.hero in [Factions.BRANCHES, Factions.CRIMSON]:
+	if restored_admission.branch >= 0 and restored_society.economy.books[restored_admission.side()].closed:
 		return false
+	if restored_admission.joined:
+		restored_society.factions.hero = restored_admission.side()
+	elif restored_society.factions.hero in Roster.sect_ids:
+		return false
+	var remote := Distant.new()
+	var saved_day: float = fields.elapsed / saved_day_length
+	var restored_life := Life.new()
+	restored_life.start_hero(seed)
+	if state.has("hero_life"):
+		if not restored_life.restore(state.hero_life, int(saved_day), true):
+			return false
+	var saved_provinces: Variant = state.get("provinces",{})
+	if not saved_provinces is Dictionary or (saved_day_length == SECONDS_PER_DAY and saved_provinces.size()!=terrain.provinces.size()):
+		return false
+	var restored_provinces := {}
+	for id in terrain.provinces:
+		var region_state := Province.new(terrain.provinces[id],floori(saved_day))
+		if saved_day_length == SECONDS_PER_DAY and not region_state.restore(saved_provinces.get(id)):
+			return false
+		if region_state.crossing != null and (not restored_society.ties.valid_north(region_state.people.size()) or not region_state.crossing.valid_visitors(restored_society)):
+			return false
+		restored_provinces[id] = region_state
+	remote.setup(region_layout, int(seed), saved_day, SECONDS_PER_DAY, Town.REGION if town != null else -1, restored_provinces.keys())
+	if not remote.relations.restore(state.get("region_wars",remote.relations.wars)):
+		return false
+	var restored_migration:=Migration.new()
+	restored_migration.setup(region_layout,terrain.coast,remote)
+	if state.has("migration") and saved_day_length == SECONDS_PER_DAY:
+		if not restored_migration.restore(state.migration,floori(saved_day)): return false
+	else:
+		restored_migration.day=floori(saved_day)
+	if state.has("distant") and saved_day_length == SECONDS_PER_DAY and not remote.restore(state.distant, saved_day):
+		return false
+	for area in restored_provinces.values():
+		if area.yin==null:continue
+		if area.yin.council.hero!="":
+			if area.yin.council.hero!=restored_society.families.hero_uid() or area.yin.community.leader=="" or restored_admission.joined or restored_society.factions.hero!=Factions.NONE or not restored_migration.realms.seat.is_empty():return false
+		if area.yin.hero.is_empty():continue
+		if area.yin.archive.tablets[area.yin.hero.cell].uid!=restored_society.families.hero_uid():return false
+		if restored_admission.joined or restored_society.factions.hero!=Factions.NONE or restored_hero.manual_levels[Cultivation.YIN]<1 or not restored_migration.realms.seat.is_empty():return false
+		Yin.Art.bind(restored_hero,area.yin.hero.puppet)
+		if restored_hero.consciousness()<restored_hero.gear.used:return false
+	if not restored_migration.unique_owners(restored_society,restored_provinces,remote,restored_hero):return false
+	if not restored_migration.growth.apply(restored_society,restored_provinces):return false
+	if town!=null and not restored_migration.domains.valid_owners(restored_migration.growth.areas[Town.REGION],restored_society.bands):return false
+	if not restored_migration.realms.seat.is_empty() and (restored_society.factions.hero!=Factions.NONE or restored_admission.joined):return false
+	for id in restored_migration.growth.areas:
+		for v in restored_migration.growth.areas[id].villages:
+			if not v.locals.is_empty() and (id!=Town.REGION or town==null or v.locals.max()>=restored_society.all_people.size()):return false
+	regional_day=null
+	migration=restored_migration
+	provinces = restored_provinces
+	context.build(town,provinces,migration)
+	distant = remote
+	hero_life = restored_life
+	ended_by_breakthrough = false
 	Snapshot.apply(self, fields, SAVE_FIELDS)
 	admission = restored_admission
 	merits = restored_merits
 	herb_contract_kind = saved_job
 	spirit_herbs = plants.duplicate()
 	mountain_days = harvest.duplicate()
+	ore = saved_ore.duplicate()
+	wares = saved_wares.duplicate()
+	mining_site = -1
 	beast_materials = saved_materials
 	clear_combat_visuals()
 	world_events.assign(saved_events)
@@ -332,6 +513,7 @@ func restore_state(state: Variant) -> bool:
 	abilities = restored_abilities
 	market = restored_market
 	society = restored_society
+	connect_souls()
 	society.mountain_days = mountain_days
 	wildlife = restored_wildlife
 	if saved_day_length != SECONDS_PER_DAY:
@@ -451,13 +633,185 @@ func valid_snapshot_fields(fields: Dictionary) -> bool:
 			if count < 0:
 				return false
 	for counter in fields.guard_counterattacks:
-		if not counter is Dictionary or not counter.get("type") is String or not counter.get("id") is int or not counter.get("damage") is float:
+		if not counter is Dictionary or not counter.get("defender",-1) is int or not counter.get("type") is String or not counter.get("id") is int or not counter.get("damage") is float:
 			return false
 	return true
 
+func life_ended() -> bool:
+	return hero_life.death_day >= 0
+
 func advance(delta: float, talking_to: TownResident = null) -> void:
+	if life_ended():
+		return
+	var deadline := hero_life.last_day(hero) * SECONDS_PER_DAY
+	var previous_day := int(elapsed / SECONDS_PER_DAY)
+	var advanced := false
+	# Resolve the charge at its exact time. Success may extend life and failure
+	# can exhaust it even when a large time step would cross another midnight.
+	if hero.breaking_through() and hero.breakthrough_finish_at < deadline and hero.breakthrough_finish_at <= elapsed + delta:
+		var first := maxf(hero.breakthrough_finish_at - elapsed, 0.0)
+		advance_world(first, talking_to)
+		advanced = true
+		if life_ended():
+			return
+		delta -= first
+		deadline = hero_life.last_day(hero) * SECONDS_PER_DAY
+	if elapsed + delta >= deadline:
+		hero.cancel_breakthrough()
+		if deadline > elapsed:
+			advance_world(deadline - elapsed, talking_to)
+		end_life()
+		return
+	if not advanced or delta > 0.0:
+		advance_world(delta, talking_to)
+	var day := int(elapsed / SECONDS_PER_DAY)
+	if day > previous_day:
+		var left := hero_life.last_day(hero) - day
+		if left in [Life.YEAR, Calendar.DAYS_PER_SEASON, 1]:
+			hero_notice = "Срок жизни подходит к концу. " + hero_life.remaining(day, hero)
+			record_world_event(hero_notice)
+
+func lose_school(side: int) -> void:
+	if admission.branch < 0 or admission.side() != side:
+		return
+	admission = Admission.new()
+	merits = Merits.new()
+	society.orders.hero = merits
+	society.pharmacy.balances = Roster.sect_counters()
+	hero_notice = "Секта распалась. Изученные техники остались с тобой."
+
+func current_hero_age(day: int) -> int:
+	return hero_life.age(day)
+
+func current_hero() -> Cultivation:
+	return hero
+
+func receive_estate(estate: Dictionary) -> void:
+	silver += estate.silver
+	var bags := {"wares":wares,"ore":ore,"artifacts":hero.gear.owned,"scrolls":scrolls,"pills":hero.pills,"medicines":medicines,"herbs":herbs,
+		"beast_materials":beast_materials,"spirit_herbs":spirit_herbs,"longevity":hero_life.goods}
+	for key in bags:
+		for i in bags[key].size():
+			bags[key][i] += estate[key][i]
+
+func succeed_hero() -> bool:
+	if not life_ended():
+		return false
+	var heir := society.families.heir(society.last_day)
+	if heir == null:
+		return false
+	if merits.joint and not merits.band.is_empty():
+		society.recall_party(merits.band)
+	if not migration.realms.seat.is_empty():migration.realms.resign(migration)
+	var old_pills := hero.pills.duplicate()
+	var old_goods := hero_life.goods.duplicate()
+	var old_items := hero.gear.owned.duplicate()
+	society.transport.leave(heir)
+	society.transport.horse = society.transport.horse or heir.horse
+	society.abodes.succession(heir)
+	society.ties.retire(society,-1,true)
+	society.families.succeed(heir)
+	Yin.owner_lost(self,true)
+	hero = heir.cultivation
+	for id in old_items.size():
+		hero.gear.owned[id] += old_items[id]
+	hero_life = heir.life
+	for i in old_pills.size():
+		hero.pills[i] += old_pills[i] + heir.breakthrough_pills[i]
+	for i in old_goods.size():
+		hero_life.goods[i] += old_goods[i]
+	silver += heir.silver
+	for key in ["scrolls","herbs","medicines","beast_materials","spirit_herbs","ore","wares"]:
+		for i in heir.get(key).size():
+			get(key)[i] += heir.get(key)[i]
+	hero_point = clear_map_obstacle(heir.point)
+	ended_by_breakthrough = false
+	hero_greeted = false
+	hero_meditating = false
+	meditation_ability = -1
+	qi_pill_chain = 0
+	last_qi_pill_at = -INF
+	guard_counterattacks.clear()
+	clear_combat_visuals()
+	abilities = HeroAbilities.new()
+	bind_combat()
+	admission = Admission.new()
+	merits = Merits.new()
+	society.orders.hero = merits
+	society.pharmacy.balances = Roster.sect_counters()
+	society.factions.hero = Factions.NONE
+	if society.hero_oath.bounty > 0:
+		society.treasuries[society.hero_oath.city] += society.hero_oath.claim()
+	society.hero_oath = Society.Contract.new()
+	if herb_contract >= 0:
+		market.cancel_job(herb_contract,herb_contract_kind)
+	herb_contract = -1
+	herb_contract_kind = Market.Job.COMMON
+	for person in residents:
+		person.memory = Memory.new()
+	explore(hero_point)
+	hero_notice = "Путь продолжает %s. Возраст · %s." % [heir.person_name,Life.year_text(hero_life.age(society.last_day))]
+	record_world_event(hero_notice)
+	return true
+
+func try_rebirth() -> bool:
+	if not society.abodes.awaken(-1,hero,hero_life,int(elapsed/SECONDS_PER_DAY)):
+		return false
+	dismount()
+	finish_duel()
+	cancel_cast("")
+	stop_hero_meditation("")
+	mining_site=-1
+	recover_hero_at=-1
+	pending_strikes.clear()
+	guard_counterattacks.clear()
+	clear_combat_visuals()
+	hero_point=society.abodes.owners[-1].point
+	hero_notice="Отпечаток души рассеялся. Ты возродился в своей обители."
+	record_world_event(hero_notice)
+	return true
+
+func end_life(failed_breakthrough := false) -> void:
+	if try_rebirth():
+		return
+	if town != null:
+		society.expeditions.lives.release(society,hero,-1,"Странник",hero_point)
+	Yin.owner_lost(self,true)
+	ended_by_breakthrough = failed_breakthrough
+	dismount()
+	hero_life.death_day = int(elapsed / SECONDS_PER_DAY)
+	finish_duel()
+	cancel_cast("")
+	stop_hero_meditation("")
+	hero.cancel_breakthrough()
+	recover_hero_at = -1.0
+	hero.hp = 0.0
+	var reason := "Неудачный прорыв отнял последние годы жизни." if failed_breakthrough else "Твой жизненный путь завершён."
+	hero_notice = "%s Возраст · %s." % [reason, Life.year_text(hero_life.age(hero_life.death_day))]
+	record_world_event(hero_notice)
+
+# Cumulative microseconds, enabled only by the headless simulation runner.
+var profile_ticks := false
+var timings := {}
+
+func sample_cost(label: String,start: int) -> int:
+	var finish := Time.get_ticks_usec()
+	timings[label]=timings.get(label,0)+finish-start
+	return finish
+
+func advance_world(delta: float, talking_to: TownResident) -> void:
+	if society.transport.mode == Transport.Mode.FLIGHT and not Transport.can_fly(hero):
+		dismount()
 	elapsed += delta
+	if town!=null and hero_meditating:
+		Sense.check_meditation(self,delta)
+	if not realtime_step:
+		advance_regions()
+	elif regional_day==null or last_slice!=Engine.get_process_frames() or DisplayServer.get_name()=="headless":
+		last_slice=Engine.get_process_frames()
+		advance_regions(DAILY_US)
 	var days := delta / SECONDS_PER_DAY
+	Yin.advance(self,delta)
 	var practice_days := days
 	if hero.injury.days_left > 0.0 and hero_meditating:
 		# Only the part of this tick after recovery may earn knowledge.
@@ -478,6 +832,8 @@ func advance(delta: float, talking_to: TownResident = null) -> void:
 		hero_notice = ability_notice
 	if hero.breaking_through():
 		finish_hero_breakthrough()
+		if life_ended():
+			return
 	if admission.advance(delta, hero.traits, hero_point, hero_meditating and meditation_ability < 0 and hero.hp > 0):
 		complete_admission()
 	if merits.task >= 0 and hero.hp > 0 and merits.advance(delta, hero_point, hero_meditating):
@@ -496,19 +852,41 @@ func advance(delta: float, talking_to: TownResident = null) -> void:
 				record_world_event(hero_notice)
 			var insight := hero.lotus_insight(lotus)
 			if insight > 0.0:
-				hero_notice = (hero_notice + "\n" if book >= 0 else "") + "Озарение · +%s познания. %s" % [knowledge_amount_text(insight), Mountains.LOTUS_INSIGHTS[lotus]]
+				hero_notice = (hero_notice + "\n" if book >= 0 else "") + "Озарение · +%s познания. %s" % [knowledge_amount_text(insight), Mountains.LOTUS_INSIGHTS[lotus % Mountains.LOTUS_INSIGHTS.size()]]
 				record_world_event(hero_notice)
 			hero.practice(practice_days, 1.0, bonus)
 			if hero.rank > previous_rank:
 				record_world_event("Малый прорыв · %s." % hero.title())
 	if town != null:
 		advance_resident_fights()
+		for i in range(flights.size()-1,-1,-1):
+			if flights[i].advance(self,delta):
+				flights.remove_at(i)
 		if society.hero_oath.serving() and hero.hp > 0.0:
 			society.hero_oath.on_watch(hero_point, town.gates, days * 24.0)
-		society.advance(delta, elapsed, talking_to)
+		var clock := Time.get_ticks_usec() if profile_ticks else 0
+		society.expeditions.watch_hero(self,day)
+		if not town.has_landscape(hero_point):
+			var den=migration.habitat(self,context.region_at(hero_point))
+			if den!=null:den.watch_hero(self)
+		society.advance(delta, elapsed, talking_to,self)
+		if profile_ticks:
+			clock=sample_cost("people",clock)
+		if crossing!=null:
+			crossing.crane_tick(self,day,talking_to)
+			crossing.border.tick(self,provinces[Terrain.Winter.ID],crossing)
+			crossing.control.tick(self,provinces[Terrain.Winter.ID],crossing,relations.hostile(Town.REGION,Terrain.Winter.ID))
+		if profile_ticks:
+			clock=sample_cost("border",clock)
+		if mining_site >= 0:
+			advance_mining()
 		wildlife.advance(delta, day, residents, hero_point)
+		if profile_ticks:
+			sample_cost("beasts",clock)
 		for counter in guard_counterattacks:
-			wildlife.strike_target(counter.type, counter.id, counter.damage, day)
+			var defender: int=counter.get("defender",-1)
+			var actor: TownResident=society.all_people[defender] if defender>=0 and defender<society.all_people.size() else null
+			wildlife.strike_target(counter.type,counter.id,counter.damage,day,actor)
 		guard_counterattacks.clear()
 		advance_duel()
 		resolve_resident_strikes()
@@ -525,11 +903,12 @@ func advance(delta: float, talking_to: TownResident = null) -> void:
 		hero_notice = "Ты вернулся к пристани."
 	explore(hero_point)
 
-func clock_text() -> String:
-	var day := int(elapsed / SECONDS_PER_DAY) + 1
+func clock_text(calendar := false) -> String:
+	var days := int(elapsed / SECONDS_PER_DAY)
+	var date := Calendar.date_text(days) if calendar else "День %d" % (days + 1)
 	var minutes := int(fposmod(elapsed, SECONDS_PER_DAY) * 1440.0 / SECONDS_PER_DAY)
 	@warning_ignore("integer_division")
-	return "День %d · %02d:%02d" % [day, minutes / 60, minutes % 60]
+	return "%s · %02d:%02d" % [date, minutes / 60, minutes % 60]
 
 func show_order_notice(message: String) -> void:
 	hero_notice = message
@@ -543,6 +922,8 @@ func record_world_event(message: String) -> void:
 
 func remember_meeting(person: TownResident) -> void:
 	person.memory.meet(int(elapsed / SECONDS_PER_DAY) + 1)
+	if person.social_id>=0:
+		society.ties.talk(society,person.social_id,-1,society.last_day)
 
 func record_news(message: String, person: TownResident, city: int) -> void:
 	record_world_event(message)
@@ -563,12 +944,31 @@ func tavern_news(city: int) -> String:
 	for source in town.city_areas.size():
 		var report := society.trade_rumor(city, source) if source > 0 else ""
 		var packet := news.latest(city, source)
-		if not packet.is_empty() and packet.at >= since:
+		if WorldNews.fresh(packet,since):
 			var bids := Society.Freight.price_text(packet.quote)
 			if not bids.is_empty():
 				if not report.is_empty():
 					report += "\n"
 				report += "Скупка трав · день %d · %s" % [1 + int(packet.at / SECONDS_PER_DAY), bids]
+		if WorldNews.fresh(packet,since) and packet.quote.has("industry") and not packet.quote.industry.is_empty():
+			var item := 1-Society.Specialties.product(source)
+			if not report.is_empty():
+				report += "\n"
+			report += "Торговый двор · %s · %d серебра за первую штуку · спрос до %d" % [Society.Specialties.NAMES[item],packet.quote.industry[0],packet.quote.industry.size()]
+		var guild: Dictionary = {}
+		if source==city:
+			guild=society.guilds.bulletin(society,city)
+		elif WorldNews.fresh(packet,since):
+			guild=packet.quote.get("guild",{})
+		if not guild.is_empty():
+			if not report.is_empty():
+				report+="\n"
+			if guild.units<Society.Guilds.FOUNDING:
+				report+="Гильдия собирает паи · %d из %d" % [guild.units,Society.Guilds.FOUNDING]
+			else:
+				report+="Гильдия · прибыль %+d · выплата за пай %d" % [guild.profit,guild.paid]
+				if guild.available:
+					report+=" · ищут караванщика"
 		if not report.is_empty():
 			prices[source] = report
 	return news.tavern(city, society.all_people, since, prices, warning)
@@ -617,10 +1017,16 @@ func answer_companion(person: TownResident, answer: Memory.Ferry) -> Dictionary:
 			return unavailable
 	remember_meeting(person)
 	memory.ferry = answer
+	match answer:
+		Memory.Ferry.HELPED: society.ties.remember(person.social_id,-1,society.last_day,30,"Помощь на пристани")
+		Memory.Ferry.OFFENDED: society.ties.remember(person.social_id,-1,society.last_day,-30,"Грубость на пристани")
+		Memory.Ferry.APOLOGIZED: society.ties.remember(person.social_id,-1,society.last_day,30,"Приняты извинения")
+		Memory.Ferry.LESSON: society.ties.remember(person.social_id,-1,society.last_day,10,"Совместный урок")
 	record_world_event("%s · %s" % [person.person_name, event if not event.is_empty() else memory.history()])
 	return {"bonus": bonus}
 
 func clear_combat_visuals() -> void:
+	flights.clear()
 	pending_strikes.clear()
 	for actor: TownResident in resident_fights.keys():
 		clear_resident_fight(actor, resident_fights[actor])
@@ -646,6 +1052,8 @@ func record_beast_windup(from: Vector2, to: Vector2) -> void:
 
 func queue_resident_strike(attacker: TownResident, damage: float, reach: float, duel := false) -> void:
 	if hero.hp <= 0.0 or not attacker.alive or pending_strikes.has(attacker):
+		return
+	if not duel and not society.sees_hero(attacker,combat_status()):
 		return
 	if attacker.cultivation != null:
 		var name := attacker.person_name if duel else attacker.role + " " + attacker.person_name
@@ -683,8 +1091,13 @@ func queue_npc_attack(actor: TownResident, target: Variant, _damage: float, _rea
 	var point := resident_target_point(target)
 	if not actor.alive or cultivation == null or not point.is_finite() or not hit.is_valid():
 		return false
+	society.transport.interrupt(society,actor)
 	var fight := resident_fight(actor)
 	var combat := fight.abilities
+	if combat.lake.stun > 0:
+		return false
+	if cultivation.gear.active_count > 0:
+		launch_artifacts(actor,target,hit,duel)
 	if combat.casting >= 0 or not combat.projectiles.is_empty():
 		return false
 	var distance := actor.point.distance_to(point)
@@ -696,7 +1109,7 @@ func queue_npc_attack(actor: TownResident, target: Variant, _damage: float, _rea
 	fight.duel = duel
 	var ability := resident_combat_choice(actor, combat, distance)
 	if ability >= 0 and combat.begin(cultivation, ability, actor.point, false,
-			-direction if Cultivation.ability_kind(ability) == Cultivation.AbilityType.MOVEMENT else direction).is_empty():
+			-direction if Cultivation.ability_kind(ability) == Cultivation.AbilityType.MOVEMENT and distance < 6 else direction).is_empty():
 		actor.show_strike(point, elapsed + combat.cast_remaining)
 		actor.moving = false
 		fight.cast_cue = record_combat_visual(actor.point, point, &"npc_cast", float(ability), combat.cast_remaining, actor)
@@ -730,6 +1143,13 @@ func resident_combat_choice(actor: TownResident, combat: HeroAbilities, distance
 			protect = threatened or not abilities.projectiles.is_empty() or casting_attack
 		if protect and combat.cast_requirement(cultivation, guard, actor.point, false).is_empty():
 			return guard
+	var ritual := Cultivation.ability_id(manual, Cultivation.AbilityType.RITUAL)
+	if cultivation.knows_ability(ritual) and distance <= cultivation.ability_range(ritual) and combat.cast_requirement(cultivation, ritual, actor.point, false).is_empty():
+		return ritual
+	if manual in [Cultivation.FALCON,Cultivation.BOGATYR,Cultivation.OAK] and distance >= 6:
+		var dash := Cultivation.ability_id(manual,Cultivation.AbilityType.MOVEMENT)
+		if cultivation.knows_ability(dash) and absf(distance-cultivation.ability_range(dash)) < minf(3,distance*0.4) and combat.cast_requirement(cultivation,dash,actor.point,false).is_empty():
+			return dash
 	var area := Cultivation.ability_id(manual, Cultivation.AbilityType.AREA)
 	if cultivation.knows_ability(area) and distance <= cultivation.ability_range(area) and combat.cast_requirement(cultivation, area, actor.point, false).is_empty():
 		return area
@@ -761,6 +1181,7 @@ func resident_fight(actor: TownResident, restored: HeroAbilities = null) -> Resi
 	combat.region_targets = resident_ability_target.bind(actor)
 	combat.region_damage = resident_ability_damage.bind(actor)
 	combat.area_damage = area_strike.bind(actor)
+	combat.lake.connect_world(self,actor)
 	combat.region_strike = resident_projectile_hit.bind(actor)
 	combat.projectile_launched.connect(show_resident_projectile.bind(actor))
 	combat.projectile_ended.connect(hide_resident_projectile.bind(actor))
@@ -770,10 +1191,53 @@ func resident_fight(actor: TownResident, restored: HeroAbilities = null) -> Resi
 	resident_fights[actor] = fight
 	return fight
 
+func artifact_target(marker: Dictionary) -> Variant:
+	if marker.type=="rogue":return null
+	if marker.type == "person":
+		return marker.person
+	return marker if marker.type in ["den","northerner","spirit"] else wildlife.visible_beast(marker.id)
+
+func launch_artifacts(actor: TownResident,target: Variant,hit := Callable(),duel := false) -> void:
+	var c := hero if actor == null else actor.cultivation
+	if target == null or c == null or c.gear.active_count == 0 or elapsed < c.gear.ready_at or c.breaking_through() or c.hp <= 0.0:
+		return
+	var origin := hero_point if actor == null else actor.point
+	var destination := resident_target_point(target)
+	if not destination.is_finite() or origin.distance_to(destination) > Equipment.REACH or not society.bandit_strike_clear(origin,destination):
+		return
+	if actor == null and target is TownResident and not hostile_to_hero(target):
+		return
+	for flight in flights:
+		if flight.actor == actor:
+			return
+	var slot := 0
+	for id in Equipment.ACTIVE:
+		for n in c.gear.worn[id]:
+			if c.qi < Equipment.QI[id]:
+				continue
+			c.qi -= Equipment.QI[id]
+			flights.append(Flight.new(actor,target,id,n,slot,origin,hit,duel))
+			slot += 1
+	if slot > 0:
+		c.gear.ready_at = elapsed + Equipment.RECOVERY
+
 func resident_target_point(target: Variant) -> Vector2:
+	if target is StringName and target == &"training":
+		return HeroAbilities.TARGET_POINT if abilities.target_hp > 0 else Vector2.INF
 	if target is Wildlife.Beast:
 		return target.point if wildlife.visible_beast(target.id) == target else Vector2.INF
 	if target is Dictionary:
+		if target.type=="spirit":
+			if target.has("region"):
+				var den=migration.habitat(self,target.region)
+				return den.target_point(target) if den!=null else Vector2.INF
+			var lives:=society.expeditions.lives
+			return lives.ranges.war.target_point(lives,target)
+		if target.type=="northerner":
+			var north: Province = provinces[Terrain.Winter.ID]
+			var p := north.people[target.id]
+			var at := north.position(p,elapsed/SECONDS_PER_DAY)
+			return at if crossing.border.hostile(self,p,at) else Vector2.INF
 		return wildlife.den_point(target.id)
 	return wildlife_target_position(target)
 
@@ -795,20 +1259,24 @@ func resident_projectile_hit(from: Vector2, to: Vector2, radius: float, damage: 
 	if fight.target is Wildlife.Beast:
 		hit_radius += fight.target.hit_radius()
 	elif fight.target is Dictionary:
-		hit_radius += Wildlife.DEN_HIT_RADIUS
+		hit_radius += 0.5 if fight.target.type=="spirit" else Wildlife.DEN_HIT_RADIUS
 	if contact.distance_squared_to(point) > hit_radius * hit_radius:
 		return {}
 	hit_resident_target(actor, fight, damage)
 	return {"point": contact, "notice": "Попадание"}
 
 func hit_resident_target(actor: TownResident, fight: ResidentFight, damage: float) -> void:
-	var target: Variant = fight.target
-	fight.hit.call(damage, actor.point)
+	apply_npc_hit(actor,fight.target,fight.hit,fight.duel,damage)
+
+func apply_npc_hit(actor: TownResident,target: Variant,hit: Callable,duel: bool,damage: float) -> void:
+	if not duel and actor.cultivation != null and actor.cultivation.companion.species >= 0:
+		damage += actor.cultivation.beast_assist(elapsed,resident_target_point(target)-actor.point)
+	hit.call(damage, actor.point)
 	if target is TownResident and not target.alive:
 		grant_victory_knowledge(actor.cultivation, target.cultivation.rank if target.cultivation != null else 0, DUEL_KNOWLEDGE)
 	elif target is Wildlife.Beast and target.hp <= 0.0:
 		grant_victory_knowledge(actor.cultivation, target.rank, 10.0 if target.kind == "bear" else 8.0)
-	elif target is StringName and target == &"hero" and not fight.duel and hero.hp <= 0.0:
+	elif target is StringName and target == &"hero" and not duel and hero.hp <= 0.0:
 		grant_victory_knowledge(actor.cultivation, hero.rank if hero.active_manual >= 0 else 0, DUEL_KNOWLEDGE)
 
 func advance_resident_fights() -> void:
@@ -836,7 +1304,7 @@ func advance_resident_fights() -> void:
 			fight.cast_cue = {}
 		move_teleporting_resident(actor, combat.teleport_destination)
 		if not combat.ability_in_progress() and combat.projectiles.is_empty() and combat.guard_remaining <= 0.0 and combat.counter_remaining <= 0.0 \
-				and combat.basic_cooldown <= 0.0 and combat.ability_cooldowns.count(0.0) == combat.ability_cooldowns.size():
+				and not combat.lake.active() and combat.basic_cooldown <= 0.0 and combat.ability_cooldowns.count(0.0) == combat.ability_cooldowns.size():
 			clear_resident_fight(actor, fight)
 
 func clear_resident_fight(actor: TownResident, fight: ResidentFight) -> void:
@@ -855,8 +1323,25 @@ func cancel_resident_target(fight: ResidentFight) -> void:
 	fight.hit = Callable()
 	fight.duel = false
 
+func wall_protection(actor: TownResident) -> float:
+	var point := actor.point if actor else hero_point
+	var side := Factions.of(actor) if actor else society.factions.hero
+	var best := 0.0
+	var id := Cultivation.ability_id(Cultivation.OAK,Cultivation.AbilityType.AREA)
+	if abilities.lake.wall > 0 and hero.hp > 0 and point.distance_to(abilities.lake.wall_point) <= 10:
+		if actor == null or (duel_opponent == null and side != Factions.NONE and side == society.factions.hero):
+			best = hero.ability_power(id)
+	for ally:TownResident in resident_fights:
+		var fight := resident_fights[ally]
+		if fight.abilities.lake.wall <= 0 or not ally.alive or point.distance_to(fight.abilities.lake.wall_point) > 10:
+			continue
+		if actor == ally or (not fight.duel and side != Factions.NONE and side == Factions.of(ally)):
+			best = maxf(best,ally.cultivation.ability_power(id))
+	return best
+
 func resident_guard_hit(actor: TownResident, damage: float) -> float:
 	var fight: ResidentFight = resident_fights.get(actor)
+	damage = maxf(1,damage-wall_protection(actor))
 	return damage if fight == null else fight.abilities.guard_hit(damage)
 
 func try_resident_escape(actor: TownResident, previous_hp: float, threat: Vector2) -> void:
@@ -886,6 +1371,8 @@ func move_teleporting_resident(actor: TownResident, destination: Vector2) -> voi
 		return
 	var previous := actor.point
 	actor.point = destination
+	actor.room = town.building_at(destination,0.0)
+	actor.room_point = destination
 	actor.path.clear()
 	actor.path_index = 0
 	actor.strike_at = elapsed
@@ -962,8 +1449,11 @@ func citizenship(lord: TownResident, join: bool) -> bool:
 	if city < 0 or lord.office != &"lord" or not residents.has(lord) or not lord.alive or hero.hp <= 0 \
 			or hero_point.distance_to(lord.point) > TALK_RANGE or society.office_holder(city, &"lord") != lord:
 		return false
-	if admission.joined or society.hero_oath.enemy_of(city) or society.factions.enemies(society.factions.hero, city):
+	if Yin.joined(self) or admission.joined or society.hero_oath.enemy_of(city) or society.factions.enemies(society.factions.hero, city):
 		hero_notice = "Присяга недоступна."
+		return false
+	if join and not migration.realms.seat.is_empty():
+		hero_notice="Сначала передай управление своим владением."
 		return false
 	if join and society.factions.hero != Factions.NONE:
 		hero_notice = "Сначала выйди из прежней фракции у своего лорда."
@@ -977,9 +1467,16 @@ func citizenship(lord: TownResident, join: bool) -> bool:
 	record_world_event(hero_notice)
 	return true
 
+func hero_freight_space() -> int:
+	var slots := Society.Freight.PACK if society.transport.horse else Society.Freight.CAPACITY
+	return maxi(0,slots-herbs[0]-herbs[1]-herbs[2]-wares[0]-wares[1])
+
 func buy_village_herb(person: TownResident, kind: int, amount: int) -> bool:
 	if person == null or person != society.village.elder(society) or hero.hp <= 0 or hostile_to_hero(person) \
 			or hero_point.distance_to(person.point) > TALK_RANGE or person.point.distance_to(Society.Village.COUNTER) > 3.0:
+		return false
+	if amount > hero_freight_space():
+		hero_notice = "Для покупки трав осталось мест · %d. Вьючная лошадь увеличивает вместимость до %d." % [hero_freight_space(),Society.Freight.PACK]
 		return false
 	var cost := society.village.sell(kind, amount, silver, herbs)
 	if cost == 0:
@@ -989,28 +1486,128 @@ func buy_village_herb(person: TownResident, kind: int, amount: int) -> bool:
 	hero_notice = "%s ×%d · уплачено %d серебра." % [Market.HERB_NAMES[kind], amount, cost]
 	return true
 
+func sect_pharmacy(person: TownResident, action: StringName) -> bool:
+	var side := society.factions.hero
+	var store := society.pharmacy
+	if not admission.joined or side not in Society.Pharmacy.SIDES or not residents.has(person) or not person.alive \
+			or Factions.of(person) != side or hero.hp <= 0 or hero_point.distance_to(person.point) > TALK_RANGE:
+		hero_notice = "Обратись к своей секте."
+		return false
+	if action == &"request":
+		if person != store.head(society,side) or store.pills[side] <= 0:
+			hero_notice = "В хранилище нет пилюли."
+			return false
+		hero_life.today = society.last_day
+		if not store.eligible(hero_life,hero):
+			hero_notice = "Глава бережёт пилюли для тех, кому осталось не больше десятой части срока жизни и кому поможет новая доза."
+			return false
+		store.pills[side] -= 1
+		hero_life.goods[2] += 1
+		hero_notice = "Глава выдал пилюлю небесного долголетия · в рюкзаке (B)."
+	elif person != store.brewer(society,side):
+		hero_notice = "Ингредиенты принимает алхимик в обители."
+		return false
+	elif action == &"fruit" and hero_life.goods[4] > 0:
+		hero_life.goods[4] -= 1
+		store.stock[side][8] += 1
+		if side == Factions.BRANCHES:
+			store.reward(merits)
+		else:
+			store.balances[side] += Society.Pharmacy.REWARD
+		hero_notice = "Плод передан алхимику · +500 заслуг."
+	elif action == &"materials":
+		var amount := store.supply(side,hero_life.goods,beast_materials)
+		hero_notice = "Передано ингредиентов · %d" % amount if amount > 0 else "Нет недостающих ингредиентов для передачи."
+		if amount == 0:
+			return false
+	else:
+		hero_notice = "В рюкзаке нет плода."
+		return false
+	record_world_event(hero_notice)
+	return true
+
+func sect_transaction(person: TownResident, item: int, quoted: int) -> bool:
+	var side := Factions.of(person)
+	if side not in Society.Pharmacy.SIDES or not residents.has(person) or not person.alive or hero.hp <= 0 \
+			or person.point.distance_to(hero_point) > TALK_RANGE or hostile_to_hero(person) or society.economy.books[side].closed:
+		return false
+	if item == -1:
+		if silver < 100 or quoted != 100 or person != society.Pharmacy.head(society,side):
+			return false
+		silver -= 100
+		society.economy.earn(side,100)
+		hero_notice = "В казну передано 100 серебра."
+		return true
+	if quoted <= 0 or person != society.Pharmacy.brewer(society,side):
+		return false
+	if society.factions.hero == side and admission.joined:
+		if quoted != society.economy.supply_merits(society,side,item):
+			return false
+		if item in [7,4]:
+			var supplies := hero_life.goods if item == 7 else beast_materials
+			var index := 3 if item == 7 else Society.Pharmacy.CORE
+			if supplies[index] < 1:
+				return false
+			supplies[index] -= 1
+			society.pharmacy.stock[side][item] += 1
+		else:
+			if herbs[item] < 1:
+				return false
+			herbs[item] -= 1
+			society.economy.books[side].herbs[item] += 1
+		if side == Factions.BRANCHES:
+			society.pharmacy.reward(merits,quoted)
+		else:
+			society.pharmacy.balances[side] += quoted
+		hero_notice = "Ингредиент передан · +%d заслуг." % quoted
+		return true
+	if item in [7,4]:
+		var bag := hero_life.goods if item == 7 else beast_materials
+		var slot := 3 if item == 7 else Society.Pharmacy.CORE
+		if bag[slot] <= 0 or quoted != society.economy.rare_offer(society,side,item):
+			return false
+		bag[slot] -= 1
+		silver += society.economy.buy_rare(society,side,item)
+		hero_notice = "За ингредиент получено %d серебра." % quoted
+		return true
+	if quoted != society.economy.herb_offer(side,item) or herbs[item] <= 0:
+		return false
+	var unit := PackedInt32Array([0,0,0,0])
+	unit[item] = 1
+	var paid := society.economy.buy_herbs(side,unit)
+	if paid == 0:
+		return false
+	herbs[item] -= 1
+	silver += paid
+	hero_notice = "%s · +%d серебра" % [Market.HERB_NAMES[item],paid]
+	return true
+
 func crimson_trade(person: TownResident, item: int) -> bool:
 	if not residents.has(person) or not person.alive or person.faction != Town.CRIMSON_NAME or hero.hp <= 0 \
 			or hero_point.distance_to(person.point) > TALK_RANGE or hostile_to_hero(person):
 		return false
+	if admission.joined and admission.crimson() and item != -1:
+		return false
+	var bank: Dictionary = society.economy.books[Factions.CRIMSON]
 	var price := Factions.PRICE
 	if item == -1 and person.office == &"crimson_head":
-		if person.scrolls[Cultivation.CRIMSON] < 1 or hero.manual_levels[Cultivation.CRIMSON] > 0 or scrolls[Cultivation.CRIMSON] > 0:
+		if person.scrolls[Cultivation.CRIMSON] + bank.manuals[Cultivation.CRIMSON] < 1 or hero.manual_levels[Cultivation.CRIMSON] > 0 or scrolls[Cultivation.CRIMSON] > 0:
 			hero_notice = "Копия недоступна."
 			return false
 	elif person.office == &"crimson_brewer" and item in [0, Market.INSIGHT]:
 		price = 160 if item == Market.INSIGHT else 45
-		if person.medicines[item] <= 0:
+		if bank.pills[item] <= 0:
 			hero_notice = "Запас закончился."
 			return false
 	elif person.office == &"crimson_brewer" and item == -2:
-		if herbs[0] < 2 or herbs[1] < 2 or herbs[2] < 2 or person.silver < 36:
-			hero_notice = "Нужны по две травы каждого вида и 36 серебра у алхимика."
+		if herbs[0] < 2 or herbs[1] < 2 or herbs[2] < 2 or bank.silver < 36:
+			hero_notice = "Нужны по две травы каждого вида и 36 серебра в казне."
 			return false
 		for i in 3:
 			herbs[i] -= 2
-			person.herbs[i] += 2
-		person.silver -= 36
+			bank.herbs[i] += 2
+		bank.silver -= 36
+		bank.purchases += 36
 		silver += 36
 		hero_notice = "Алхимик купил шесть трав за 36 серебра."
 		return true
@@ -1020,26 +1617,38 @@ func crimson_trade(person: TownResident, item: int) -> bool:
 		hero_notice = "Не хватает серебра."
 		return false
 	silver -= price
-	person.silver += price
+	society.economy.earn(Factions.CRIMSON,price)
 	if item == -1:
-		person.scrolls[Cultivation.CRIMSON] -= 1
+		if person.scrolls[Cultivation.CRIMSON] > 0:
+			person.scrolls[Cultivation.CRIMSON] -= 1
+		else:
+			bank.manuals[Cultivation.CRIMSON] -= 1
 		scrolls[Cultivation.CRIMSON] += 1
 		hero_notice = "В рюкзаке мануал «Сердце Багровой Звезды»."
 	else:
-		person.medicines[item] -= 1
+		bank.pills[item] -= 1
 		medicines[item] += 1
 		hero_notice = "В рюкзаке · " + Market.MEDICINE_NAMES[item]
 	return true
 
 func request_admission(person: TownResident, branch: int) -> bool:
+	if Yin.joined(self):
+		hero_notice="Сначала покинь текущее братство или секту через панель Y."
+		return false
+	if not migration.realms.seat.is_empty():
+		hero_notice="Сначала передай управление своим владением."
+		return false
 	if not residents.has(person) or not person.alive or hero.hp <= 0 or hero_point.distance_to(person.point) > TALK_RANGE:
 		return false
-	if branch == Cultivation.CRIMSON:
-		if person.faction != Town.CRIMSON_NAME or person.office not in [&"crimson_head", &"crimson_elder"]:
-			return false
-	elif person.faction != Town.SECT_NAME or person.office not in [&"sect_head", &"elder", &"mentor"]:
+	var side := Factions.of(person)
+	if not Roster.sect(side) or society.economy.books[side].closed:
 		return false
-	if hostile_to_hero(person) or not admission.apply(branch):
+	if side == Factions.CRIMSON:
+		if person.office not in [&"crimson_head", &"crimson_elder"]:
+			return false
+	elif person.office not in [&"sect_head", &"elder", &"mentor"]:
+		return false
+	if hostile_to_hero(person) or not admission.apply(branch,side):
 		return false
 	stop_hero_meditation("")
 	var place := "багровую звезду" if admission.crimson() else "мозаику"
@@ -1075,6 +1684,10 @@ func take_sect_order(person: TownResident, target: String, with_party := false) 
 		if party.is_empty():
 			return false
 	if not merits.accept_order(target, with_party):
+		return false
+	if with_party and not society.economy.finance(Factions.BRANCHES,"band",party.size()):
+		merits.cancel()
+		hero_notice = "Секте не хватает денег на поход."
 		return false
 	if with_party:
 		society.start_expedition(group, party, true)
@@ -1113,20 +1726,36 @@ func turn_in_sect_task(person: TownResident) -> bool:
 	var reward := merits.submit(herbs, int(elapsed / SECONDS_PER_DAY))
 	if reward == 0:
 		return false
+	if task == Merits.Task.HERBS:
+		for i in 3:
+			society.economy.books[Factions.BRANCHES].herbs[i] += 1
 	hero_notice = "%s · +%d заслуг" % [Merits.TASKS[task].name, reward]
 	if merits.inner() and not was_inner:
 		hero_notice += "\nТы стал внутренним учеником. Библиотека секты открыта."
 	record_world_event(hero_notice.replace("\n", " · "))
 	return true
 
+func can_exchange(person: TownResident) -> bool:
+	if can_manage_merits(person):
+		return true
+	return admission.joined and not admission.three_branches_member() and society.factions.hero == admission.side() \
+		and hero.hp > 0 and residents.has(person) and person.alive and Factions.of(person) == admission.side() \
+		and person.office in [&"crimson_brewer",&"crimson_head",&"crimson_elder",&"sect_head",&"elder",&"mentor"] and hero_point.distance_to(person.point) <= TALK_RANGE
+
+func merit_balance() -> int:
+	return merits.balance if admission.side() == Factions.BRANCHES else society.pharmacy.balances[admission.side()]
+
 func redeem_medicine(person: TownResident, index: int) -> bool:
-	if not can_manage_merits(person) or index < 0 or index >= Merits.MEDICINE_COSTS.size():
+	if not can_exchange(person):
 		return false
-	var cost: int = Merits.MEDICINE_COSTS[index]
-	if merits.balance < cost:
+	var store: Dictionary = society.economy.books[Factions.of(person)]
+	var cost := Society.Economy.exchange(store,medicines,index,merit_balance())
+	if cost == 0:
 		return false
-	merits.balance -= cost
-	medicines[index] += 1
+	if admission.side() != Factions.BRANCHES:
+		society.pharmacy.balances[admission.side()] -= cost
+	else:
+		merits.balance -= cost
 	hero_notice = "%s · −%d заслуг" % [Market.MEDICINE_NAMES[index], cost]
 	record_world_event(hero_notice)
 	return true
@@ -1134,9 +1763,12 @@ func redeem_medicine(person: TownResident, index: int) -> bool:
 func study_library_manual(person: TownResident, branch: int) -> bool:
 	if not can_manage_merits(person) or not merits.inner() or branch not in Cultivation.BRANCHES:
 		return false
-	if merits.balance < Merits.BOOK_COST or scrolls[branch] > 0 or not hero.learn_manual(branch):
+	var store: Dictionary = society.economy.books[Factions.BRANCHES]
+	if store.manuals[branch] <= 0 or merits.balance < Merits.BOOK_COST or scrolls[branch] > 0 or not hero.learn_manual(branch):
 		return false
+	store.manuals[branch] -= 1
 	merits.balance -= Merits.BOOK_COST
+	store.spent_merits += Merits.BOOK_COST
 	hero_notice = "Изучена техника «%s» · −%d заслуг" % [Cultivation.MANUALS[branch].name, Merits.BOOK_COST]
 	record_world_event(hero_notice)
 	return true
@@ -1159,7 +1791,7 @@ func attend_lesson(teacher: TownResident) -> bool:
 	return hero_meditating and meditation_ability == skill
 
 func complete_admission() -> void:
-	society.factions.hero = Factions.CRIMSON if admission.crimson() else Factions.BRANCHES
+	society.factions.hero = admission.side()
 	stop_hero_meditation("")
 	var branch := admission.branch
 	var first := hero.active_manual < 0
@@ -1171,6 +1803,8 @@ func complete_admission() -> void:
 			abilities.assign_slot(hero, slot, Cultivation.ability_id(branch, Cultivation.AbilityType.ATTACK))
 	if admission.crimson():
 		hero_notice = "Ты принят в секту Багровой Звезды.\nТехника · " + Cultivation.MANUALS[branch].name
+	elif not admission.three_branches_member():
+		hero_notice = "%s · ты принят. Техника · %s" % [admission.sect_name(), Cultivation.MANUALS[branch].name]
 	else:
 		hero_notice = "Ты принят во внешние ученики · %s\n%s" % [Cultivation.MANUALS[branch].name, mentor_text()]
 	record_world_event(hero_notice.replace("\n", " · "))
@@ -1205,6 +1839,7 @@ func select_hero_manual(index: int) -> void:
 		news.practice = news_checkpoint()
 
 func start_practice(id: int) -> void:
+	dismount()
 	hero_meditating = true
 	meditation_ability = id
 	news.practice = news_checkpoint()
@@ -1231,7 +1866,9 @@ func hero_lotus() -> int:
 	return Mountains.lotus_at(hero_point) if town != null else -1
 
 func hero_terrain_bonus() -> float:
-	return town.terrain_bonus(hero_point) if town != null else 0.0
+	if crossing!=null and crossing.active() and hero_point.distance_squared_to(crossing.palace)<=25.0:
+		return 0.5
+	return town.terrain_bonus(hero_point)+(0.5 if society.abodes.active(-1,0,hero_point) else 0.0) if town != null else 0.0
 
 func hero_knowledge_rate() -> float:
 	if not hero_meditating or meditation_ability >= 0:
@@ -1299,6 +1936,7 @@ func begin_ability(id: int, direction := Vector2.ZERO) -> bool:
 	if not reason.is_empty():
 		hero_notice = reason
 		return false
+	dismount()
 	stop_hero_meditation("")
 	hero_notice = ""
 	return true
@@ -1306,8 +1944,15 @@ func begin_ability(id: int, direction := Vector2.ZERO) -> bool:
 func fire_basic_attack(direction: Vector2) -> bool:
 	if current_cave() >= 0 or not abilities.fire_basic_attack(hero, hero_point, direction, has_training_target()):
 		return false
+	dismount()
 	hero_strike_at = elapsed
 	hero_strike_direction = direction.normalized()
+	if hero.gear.active_count > 0 and hero.gear.ready_at <= elapsed and town != null:
+		var aimed := strike_target(hero_point,hero_point+hero_strike_direction*Equipment.REACH,HeroAbilities.BASIC_HIT_RADIUS)
+		if not aimed.is_empty():
+			launch_artifacts(null,artifact_target(aimed))
+		elif is_finite(abilities.projectiles.back().time_to_hit) and abilities.target_hp > 0:
+			launch_artifacts(null,&"training")
 	stop_hero_meditation("")
 	hero_notice = ""
 	return true
@@ -1315,6 +1960,20 @@ func fire_basic_attack(direction: Vector2) -> bool:
 func cancel_cast(reason: String) -> void:
 	if abilities.cancel():
 		hero_notice = reason
+
+func craft_equipment(id: int) -> bool:
+	var local_region:=region_at(hero_point)
+	if current_cave() >= 0 or not Society.Workshops.can_forge(local_region,hero,beast_materials,id,ore):
+		hero_notice = "Проверь ранг, материалы и место изготовления."
+		return false
+	stop_hero_meditation("")
+	if not Society.Workshops.forge(local_region,hero,beast_materials,id,rng,ore):
+		hero_notice = "Ковка не удалась · %s. Материалы потеряны." % Equipment.NAMES[id]
+		record_world_event(hero_notice)
+		return false
+	hero_notice = "Изготовлено · %s" % Equipment.NAMES[id]
+	record_world_event(hero_notice)
+	return true
 
 func study_scroll(index: int) -> bool:
 	var first_manual := hero.active_manual < 0
@@ -1340,12 +1999,96 @@ func at_trading_post(keeper: TownResident) -> bool:
 	return town != null and hero.hp > 0.0 and keeper != null and keeper.is_trading_post_keeper() \
 		and society.living.has(keeper) and hero_point.distance_to(keeper.point) <= 5.0
 
+func trade_guild_shares(keeper: TownResident, amount: int) -> bool:
+	if not at_trading_post(keeper) or hostile_to_hero(keeper):
+		hero_notice = "Подойди к торговцу на торговом дворе."
+		return false
+	if not society.guilds.change(society,keeper.home_city,Society.Guilds.HERO,amount,self):
+		hero_notice = "Проверь паи, свободную кассу и доступность сделки."
+		return false
+	hero_notice = ("Куплено паёв · %d" if amount > 0 else "Возвращено паёв · %d") % absi(amount)
+	return true
+
+func trade_specialty(keeper: TownResident, amount: int) -> bool:
+	if not at_trading_post(keeper) or hostile_to_hero(keeper):
+		hero_notice = "Подойди к торговцу на торговом дворе."
+		return false
+	var city := keeper.home_city
+	var own := Society.Specialties.product(city)
+	if own < 0:
+		return false
+	if amount == -1:
+		var before := wares[1-own]
+		var paid := society.specialties.sell(society,city,wares)
+		if paid == 0:
+			hero_notice = "Нет груза для продажи или двор пока не принимает товар."
+			return false
+		silver += paid
+		hero_notice = "%s ×%d · получено %d серебра." % [Society.Specialties.NAMES[1-own],before-wares[1-own],paid]
+	else:
+		var cost := 0
+		if amount > 0 and amount <= hero_freight_space():
+			cost = society.specialties.buy(society,city,wares,amount,silver)
+		if cost <= 0:
+			hero_notice = "Проверь свободные места, серебро и запас на складе."
+			return false
+		silver -= cost
+		hero_notice = "%s ×%d · уплачено %d серебра." % [Society.Specialties.NAMES[own],amount,cost]
+	record_world_event(hero_notice)
+	return true
+
+func buy_forge_book(keeper: TownResident,book: int) -> bool:
+	if not at_trading_post(keeper) or book not in Cultivation.FORGE_BOOKS or scrolls[book] > 0 or hero.manual_levels[book] > 0:
+		return false
+	var price: int = Cultivation.FORGE_PRICES[book]
+	if silver < price:
+		return false
+	silver -= price
+	keeper.silver += price
+	scrolls[book] += 1
+	hero_notice = "Куплена книга «%s» · B" % Cultivation.MANUALS[book].name
+	return true
+
+func smith_trade(id: int,custom: bool) -> bool:
+	var side := ore_market()
+	if side < 0:
+		return false
+	var wallet := silver if side < Roster.CITY_COUNT else merit_balance()
+	var result := society.smithies.trade(society,side,id,custom,hero,beast_materials,ore,wallet)
+	if result < 0:
+		return false
+	var cost := Society.Smithies.fee(side,id) if custom else Society.Smithies.price(side,id)
+	if side < Roster.CITY_COUNT:
+		silver -= cost
+	elif side != Factions.BRANCHES:
+		society.pharmacy.balances[side] -= cost
+	else:
+		merits.balance -= cost
+	hero_notice = ("Получено · " + Cultivation.Equipment.NAMES[id]) if result else "Ковка не удалась. Материалы и плата потрачены."
+	return true
+
+func supply_smith() -> bool:
+	var side := ore_market()
+	if side < Roster.CITY_COUNT:
+		return false
+	var gain := society.smithies.supply_sect(side,beast_materials)
+	if gain <= 0:
+		return false
+	if side != Factions.BRANCHES:
+		society.pharmacy.balances[side] += gain
+	else:
+		merits.earned += gain
+		merits.balance += gain
+	hero_notice = "Трофеи для кузницы · +%d заслуг" % gain
+	return true
+
 func sell_hunt_material(keeper: TownResident, item: int) -> bool:
 	if not at_trading_post(keeper):
 		return false
 	var price := Market.sell_hunt_material(beast_materials, item, 1)
 	if price == 0:
 		return false
+	society.smithies.offer_trophy(keeper.home_city,item,1)
 	silver += price
 	hero_notice = "Продано · %s ×1 · +%d серебра" % [BeastLoot.NAMES[item], price]
 	return true
@@ -1422,6 +2165,7 @@ func ingredients() -> PackedInt32Array:
 	var stock := herbs.duplicate()
 	stock.append(beast_materials[BeastLoot.Item.CORE])
 	stock.append_array(spirit_herbs)
+	stock.append_array(hero_life.goods.slice(3))
 	return stock
 
 func brewing_blocked(id: int) -> String:
@@ -1432,6 +2176,8 @@ func brewing_blocked(id: int) -> String:
 func pill_owned(id: int) -> int:
 	if Market.pill_item(id) < 0:
 		return 0
+	if id >= Alchemy.LONGEVITY:
+		return hero_life.goods[id - Alchemy.LONGEVITY]
 	return medicines[id] if id < Alchemy.MEDICINES else hero.pills[id - Alchemy.MEDICINES]
 
 func sell_pill(city: int, id: int, expected: int) -> bool:
@@ -1441,7 +2187,9 @@ func sell_pill(city: int, id: int, expected: int) -> bool:
 	if paid == 0:
 		hero_notice = "Цена изменилась или лавка больше не покупает эту пилюлю."
 		return false
-	if id < Alchemy.MEDICINES:
+	if id >= Alchemy.LONGEVITY:
+		hero_life.goods[id - Alchemy.LONGEVITY] -= 1
+	elif id < Alchemy.MEDICINES:
 		medicines[id] -= 1
 	else:
 		hero.pills[id - Alchemy.MEDICINES] -= 1
@@ -1459,14 +2207,26 @@ func brew_pill(id: int) -> bool:
 	beast_materials[BeastLoot.Item.CORE] -= costs[4]
 	for i in spirit_herbs.size():
 		spirit_herbs[i] -= costs[5 + i]
+	for k in 2:
+		hero_life.goods[3 + k] -= costs[7 + k]
 	if not hero.alchemy.attempt(id, hero.alchemy_level(), rng.randi_range(0, 99)):
 		hero_notice = "Варка не удалась · ингредиенты сгорели."
 		return false
-	if id < Alchemy.MEDICINES:
+	if id >= Alchemy.LONGEVITY:
+		hero_life.goods[id - Alchemy.LONGEVITY] += 1
+	elif id < Alchemy.MEDICINES:
 		medicines[id] += 1
 	else:
 		hero.pills[id - Alchemy.MEDICINES] += 1
 	hero_notice = "Готово · %s · +%d опыта" % [Alchemy.title(id), Alchemy.GRADES[id]]
+	return true
+
+func consume_longevity(index: int) -> bool:
+	var gain := hero_life.consume(index, hero)
+	if gain <= 0:
+		return false
+	hero_notice = "%s · +%s жизни. %s" % [Alchemy.LIFE_NAMES[index], Life.duration(gain), hero_life.remaining(int(elapsed / SECONDS_PER_DAY), hero)]
+	record_world_event(hero_notice)
 	return true
 
 func market_buy(city: int, id: StringName) -> bool:
@@ -1490,12 +2250,15 @@ func market_buy(city: int, id: StringName) -> bool:
 			record_world_event("Ты купил мануал «%s» за %d серебра." % [offer.name, offer.price])
 		&"pill": hero.pills[index] += 1
 		&"medicine": medicines[index] += 1
+		&"longevity": hero_life.goods[index] += 1
 	hero_notice = "Куплено: %s · −%d серебра" % [offer.name, offer.price]
 	return true
 
 func herb_amount(kind: int) -> int:
 	if kind < 0 or kind >= Market.TRADE_HERBS.size():
 		return 0
+	if kind >= herbs.size() + spirit_herbs.size():
+		return hero_life.goods[3 + kind - herbs.size() - spirit_herbs.size()]
 	return herbs[kind] if kind < herbs.size() else spirit_herbs[kind - herbs.size()]
 
 func sell_herbs(city: int, kind: int, quantity: int, expected := -1) -> bool:
@@ -1507,6 +2270,8 @@ func sell_herbs(city: int, kind: int, quantity: int, expected := -1) -> bool:
 		return false
 	if kind < herbs.size():
 		herbs[kind] -= quantity
+	elif kind >= herbs.size() + spirit_herbs.size():
+		hero_life.goods[3 + kind - herbs.size() - spirit_herbs.size()] -= quantity
 	else:
 		spirit_herbs[kind - herbs.size()] -= quantity
 	silver += paid
@@ -1607,6 +2372,98 @@ func portal_keeper_at(point: Vector2) -> TownResident:
 			return keeper
 	return null
 
+func dismount() -> void:
+	society.transport.leave(Transport.HERO)
+	society.transport.mode = Transport.Mode.FOOT
+
+func toggle_travel(requested: int) -> bool:
+	var t := society.transport
+	if t.mode == Transport.Mode.WAGON or t.mode == requested:
+		dismount()
+		hero_notice = "Дальше пешком"
+		return true
+	if town == null or hero.hp <= 0 or current_cave() >= 0 or town.building_at(hero_point,FOOT_RADIUS) >= 0:
+		hero_notice = "Выйди на открытое место."
+		return false
+	if hero.breaking_through() or duel_opponent != null or mining_site >= 0 or elapsed - maxf(hero_hurt_at,hero_strike_at) < 3.0:
+		hero_notice = "Сейчас нельзя отправиться в путь."
+		return false
+	match requested:
+		Transport.Mode.HORSE:
+			if not t.horse:
+				hero_notice = "Лошадь продаётся у дежурного при портале · %d серебра." % Transport.HORSE_PRICE
+				return false
+			hero_notice = "Верхом · H — спешиться"
+		Transport.Mode.FLIGHT:
+			if not Transport.can_fly(hero) or flights.any(func(f): return f.actor == null):
+				hero_notice = "Для полёта нужны ци и свободный экипированный меч или духовный журавль."
+				return false
+			hero_notice = "Полёт · 1 ци на 10 м · F — приземлиться"
+		_:
+			return false
+	stop_hero_meditation("")
+	cancel_cast("")
+	t.mode = requested
+	return true
+
+func transport_purchase(keeper: TownResident, destination := -1) -> bool:
+	if keeper == null or keeper != portal_keeper_at(hero_point) or not residents.has(keeper) or not keeper.alive:
+		hero_notice = "Подойди к дежурному управляющему порталом."
+		return false
+	var t := society.transport
+	if t.mode == Transport.Mode.WAGON or hero.hp <= 0 or hero.breaking_through() or duel_opponent != null:
+		hero_notice = "Сейчас нельзя отправиться в путь."
+		return false
+	var a := keeper.home_city
+	var price := Transport.HORSE_PRICE
+	if destination == -1:
+		if t.horse:
+			hero_notice = "У тебя уже есть лошадь."
+			return false
+	else:
+		if not Roster.city(destination) or destination == a:
+			hero_notice = "Выбери другой город."
+			return false
+		price = Transport.ticket_price(society.portals,a,destination)
+	if silver < price:
+		hero_notice = "Не хватает %d серебра." % (price-silver)
+		return false
+	if destination == -1:
+		t.horse = true
+		society.treasuries[a] += price
+		hero_notice = "Лошадь куплена · −%d серебра · H — сесть в седло" % price
+	else:
+		if t.book(society,Transport.HERO,a,destination,elapsed) == 0:
+			hero_notice = "В этом караване мест уже нет."
+			return false
+		stop_hero_meditation("")
+		cancel_cast("")
+		t.mode = Transport.Mode.WAGON
+		hero_notice = "Караван в %s · −%d серебра · движение прервёт поездку." % [Town.DESTINATIONS[destination],price]
+	silver -= price
+	record_world_event(hero_notice)
+	return true
+
+func travel_hint() -> String:
+	var t := society.transport
+	match t.mode:
+		Transport.Mode.WAGON:
+			var key: Vector3i = t.tickets[Transport.HERO]
+			var loaded: int = t.groups[key].members.size()
+			var left := key.z - elapsed
+			var state := "выезд через %d с" % ceili(left) if left > 0 else "осталось %.1f дн." % ((society.portals.distance(key.x,key.y) / Transport.WAGON_SPEED + left) / SECONDS_PER_DAY)
+			return "%s · %d/%d · %s · WASD — выйти" % [Town.DESTINATIONS[key.y],loaded,Transport.SEATS,state]
+		Transport.Mode.FLIGHT:
+			return "Полёт · %.1f км на остатке ци · F — приземлиться" % (hero.qi / Transport.QI_PER_METRE / 1000.0)
+		Transport.Mode.HORSE:
+			return "Верхом · H — спешиться"
+	var actions := PackedStringArray()
+	if t.horse:
+		actions.append("H — лошадь")
+	if hero.gear.active_count > 0:
+		actions.append("F — полёт")
+	return "   ·   ".join(actions)
+
 func use_portal(keeper: TownResident, destination: int) -> bool:
 	if keeper == null or keeper != portal_keeper_at(hero_point) or keeper.office != &"portal" or not residents.has(keeper):
 		hero_notice = "Подойди к дежурному управляющему порталом."
@@ -1623,6 +2480,7 @@ func use_portal(keeper: TownResident, destination: int) -> bool:
 		hero_notice = "Не хватает %d серебра. При тебе %d." % [fee - silver, silver]
 		return false
 	silver -= fee
+	dismount()
 	society.portals.distribute(keeper, fee, society.treasuries)
 	stop_hero_meditation("")
 	cancel_cast("")
@@ -1661,7 +2519,31 @@ func consume_spirit(index: int) -> bool:
 func nearby_spirit() -> int:
 	return Mountains.nearby_plant(hero_point, mountain_days, int(elapsed / SECONDS_PER_DAY), REACH)
 
+func nearby_longevity() -> int:
+	if town == null:
+		return -1
+	var id := society.grove.nearby(hero_point, REACH, society.last_day)
+	return id if id >= 0 and society.loot_reachable(hero_point, society.grove.points[id]) else -1
+
+func at_life_tree() -> bool:
+	return town != null and not society.grove.points.is_empty() and hero_point.distance_to(society.grove.points[0]) <= REACH \
+		and society.loot_reachable(hero_point, society.grove.points[0])
+
+func tree_hint() -> String:
+	var status := Society.Post.status(society)
+	var days := society.grove.ready[0] - society.last_day
+	if days > 0:
+		return "%s · плод через %d дн." % [status,days]
+	if not Society.Post.can_pick(society,society.factions.hero):
+		return status + " · сбор недоступен"
+	return "собрать плод долголетия · " + status
+
 func mountain_hint() -> String:
+	if at_life_tree():
+		return tree_hint()
+	var rare := nearby_longevity()
+	if rare >= 0:
+		return "собрать · " + Society.Grove.name_for(rare)
 	var door := Mountains.nearby_door(hero_point, REACH)
 	if door >= 0:
 		return "выйти на склон" if current_cave() >= 0 else "войти · " + Mountains.NAMES[door]
@@ -1670,11 +2552,146 @@ func mountain_hint() -> String:
 		return "собрать · " + Mountains.HERBS[Mountains.KINDS[spot]]
 	return "искать свиток в заводи" if society.manual_sites.nearby_search(hero_point, int(elapsed / SECONDS_PER_DAY), REACH) >= 0 else ""
 
+# Keep desert deposits out of the Crane guild auction and ownership tables.
+func hero_mine() -> int:
+	if terrain!=null and terrain.sands!=null and terrain.sands.bounds.has_point(hero_point):
+		for home in terrain.sands.mines:
+			if hero_point.distance_to(terrain.sands.mines[home])<=REACH:
+				return Mines.POINTS.size()+home
+	return Mines.nearby(hero_point,REACH)
+
+func sand_mine_ready() -> bool:
+	return provinces.has(Terrain.Sands.ID) and provinces[Terrain.Sands.ID].sand.hero_day<floori(elapsed/SECONDS_PER_DAY)
+
+func mine_hint() -> String:
+	if mining_site >= 0:
+		return "Добыча · %.1f с · E отменить" % maxf(0.0,mining_until-elapsed)
+	var mine := hero_mine()
+	if mine < 0:
+		return ""
+	if mine>=Mines.POINTS.size():
+		return "Алые Пески · добыть руду · 5 с" if sand_mine_ready() else "Следующая смена завтра"
+	if not society.mines.accessible(society,society.factions.hero,mine):
+		return society.mines.title(mine)+" · доступ закрыт"
+	var count: int = society.mines.remaining[mine]
+	return "%s · добыть руду (%d) · 5 с" % [society.mines.title(mine),count] if count > 0 else "Шахта истощена до завтра"
+
+func start_mining(mine: int) -> void:
+	if mining_site >= 0:
+		mining_site = -1
+		hero_notice = "Добыча прервана."
+		return
+	if duel_opponent != null or hero.breaking_through() or abilities.casting >= 0:
+		hero_notice = "Сейчас нельзя добывать руду."
+		return
+	if mine>=Mines.POINTS.size():
+		if mine!=hero_mine() or not sand_mine_ready():
+			hero_notice="Следующая смена завтра."
+			return
+	elif not society.mines.accessible(society,society.factions.hero,mine):
+		hero_notice = "Хозяин шахты не допускает враждебную фракцию."
+		return
+	elif society.mines.remaining[mine] <= 0:
+		hero_notice = "Новая руда появится завтра."
+		return
+	stop_hero_meditation("")
+	mining_site = mine
+	mining_until = elapsed+Mines.SECONDS
+	hero_notice = "Добыча руды · оставайся у входа 5 с."
+
+func advance_mining() -> void:
+	var mine := mining_site
+	if hero.hp <= 0 or hero.breaking_through() or hero_meditating or abilities.casting >= 0 or duel_opponent != null \
+			or maxf(hero_hurt_at,hero_strike_at) > mining_until-Mines.SECONDS or hero_mine() != mine:
+		mining_site = -1
+		hero_notice = "Добыча прервана."
+		return
+	if elapsed < mining_until:
+		return
+	mining_site = -1
+	if mine>=Mines.POINTS.size():
+		if not sand_mine_ready(): return
+		provinces[Terrain.Sands.ID].sand.hero_day=floori(elapsed/SECONDS_PER_DAY)
+		var grade:=Mines.grade(1,rng.randi_range(0,99))
+		ore[grade]+=1
+		hero_notice="Алые Пески · %s +1 · всего %d"%[Mines.NAMES[grade],ore[grade]]
+		record_world_event(hero_notice)
+		return
+	if not society.mines.accessible(society,society.factions.hero,mine):
+		hero_notice = "Владелец закрыл шахту."
+		return
+	var kind := society.mines.extract(mine,ore,rng)
+	if kind < 0:
+		hero_notice = "Шахта истощена до завтра."
+		return
+	hero_notice = "%s · %s +1 · всего %d" % [Mines.ROMAN[kind],Mines.NAMES[kind],ore[kind]]
+	record_world_event(hero_notice)
+
+func ore_market() -> int:
+	if town == null or hero.hp <= 0 or current_cave() >= 0:
+		return -1
+	var side := society.factions.hero
+	if side in Roster.sect_ids and admission.joined and not society.economy.books[side].closed \
+			and hero_point.distance_to(Roster.court(side)) <= 12.0:
+		return side
+	var city := town.city_at(hero_point)
+	if city < 0:
+		return -1
+	var master := society.office_holder(city,&"smith")
+	if master != null and hero_point.distance_to(master.point) <= 5.0:
+		return city
+	return city if at_trading_post(society.trading_post_keeper(city)) else -1
+
+func trade_ore(kind: int,buying: bool) -> bool:
+	var side := ore_market()
+	if side < 0 or kind < 0 or kind >= Mines.NAMES.size():
+		return false
+	var wallet := silver if side < Roster.CITY_COUNT else merit_balance()
+	var delta := -society.mines.buy(side,kind,ore,wallet) if buying else society.mines.sell(side,kind,ore)
+	if delta == 0:
+		return false
+	if side < Roster.CITY_COUNT:
+		silver += delta
+	elif side != Factions.BRANCHES:
+		society.pharmacy.balances[side] += delta
+	else:
+		merits.balance += delta
+		merits.earned += maxi(delta,0)
+	hero_notice = "%s · %+d %s" % [Mines.NAMES[kind],delta,"серебра" if side < Roster.CITY_COUNT else "заслуг"]
+	record_world_event(hero_notice)
+	return true
+
+func legend_hint(point:Vector2) -> String:
+	var area:Province = provinces.get(Terrain.Lake.ID)
+	if area == null or not area.land.bounds.has_point(point):
+		return ""
+	var where := area.legends.nearby(area,point)
+	return "" if where.is_empty() else area.legends.hint(area,where,hero)
+
 func interact_region() -> bool:
+	var area:Province = provinces.get(Terrain.Lake.ID)
+	if area != null and area.land.bounds.has_point(hero_point):
+		var where := area.legends.nearby(area,hero_point)
+		if not where.is_empty():
+			hero_notice = area.legends.interact(self,area,where)
+			return true
 	if town == null or hero.hp <= 0.0:
 		return false
+	var mine := hero_mine()
+	if mine >= 0:
+		start_mining(mine)
+		return true
+	var rare := nearby_longevity()
+	if at_life_tree() and (rare < 0 or not Society.Post.can_pick(society,society.factions.hero)):
+		hero_notice = tree_hint()
+		return true
+	if rare >= 0 and society.grove.harvest(rare, hero_life.goods, society.last_day):
+		hero_notice = "%s · в рюкзаке (B)\nНовый урожай через %d дн." % [Society.Grove.name_for(rare), society.grove.ready[rare] - society.last_day]
+		record_world_event(hero_notice)
+		return true
 	var door := Mountains.nearby_door(hero_point, REACH)
 	if door >= 0 and duel_opponent == null:
+		dismount()
 		stop_hero_meditation("")
 		cancel_cast("")
 		if current_cave() >= 0:
@@ -1696,9 +2713,14 @@ func interact_region() -> bool:
 	var day := int(elapsed / SECONDS_PER_DAY)
 	var site := sites.nearby_search(hero_point, day, REACH)
 	if site >= 0:
-		if sites.search(site, day):
-			scrolls[Cultivation.STAR] += 1
-			hero_notice = "Под водопадом найден мануал «Звёздная Душа» · B"
+		var found := sites.find_book(site,day,hero.rank)
+		if found>=0:
+			scrolls[found] += 1
+			hero_notice = "Под водопадом найден мануал «%s» · B" % Cultivation.MANUALS[found].name
+			if found in Cultivation.NORTHERN:
+				var relic := sites.heirloom(found)
+				hero.gear.owned[relic] += 1
+				hero_notice += "\nНаследие севера · "+Equipment.NAMES[relic]
 			record_world_event(hero_notice)
 		else:
 			hero_notice = "В заводи пусто. Вернись завтра."
@@ -1709,6 +2731,9 @@ func interact_region() -> bool:
 		var book := sites.take(i)
 		scrolls[book] += 1
 		hero_notice = "У погибшего ученика найден мануал «%s» · B" % Cultivation.MANUALS[book].name
+		var item := Equipment.find_at(i,sites.star_seed)
+		hero.gear.owned[item] += 1
+		hero_notice += "\nАртефакт · %s · Экипировка" % Equipment.NAMES[item]
 		var recipe := sites.recipe_for(i, book)
 		if hero.alchemy.learn(recipe):
 			hero_notice += "\nНайден рецепт · " + Alchemy.title(recipe)
@@ -1722,31 +2747,7 @@ func interact_region() -> bool:
 		return true
 	var loot := society.take_loot(hero_point, REACH)
 	if not loot.is_empty():
-		silver += loot.silver
-		for index in scrolls.size():
-			scrolls[index] += loot.scrolls[index]
-		for index in hero.pills.size():
-			hero.pills[index] += loot.pills[index]
-		for index in medicines.size():
-			medicines[index] += loot.medicines[index]
-		for index in herbs.size():
-			herbs[index] += loot.herbs[index]
-		var found := PackedStringArray()
-		if loot.silver > 0:
-			found.append("+%d серебра" % loot.silver)
-		for index in Mountains.HERBS.size():
-			var amount: int = loot.spirit_herbs[index]
-			spirit_herbs[index] += amount
-			if amount > 0:
-				found.append("%s ×%d" % [Mountains.HERBS[index], amount])
-		for index in BeastLoot.NAMES.size():
-			var count: int = loot.beast_materials[index]
-			beast_materials[index] += count
-			if count > 0:
-				found.append("%s ×%d" % [BeastLoot.NAMES[index], count])
-		hero_notice = "Добыча: %s" % loot.name
-		if not found.is_empty():
-			hero_notice += " · " + ", ".join(found)
+		credit_border_loot(loot)
 		return true
 	var kind := society.collect_herb(hero_point, REACH)
 	if kind < 0:
@@ -1755,13 +2756,58 @@ func interact_region() -> bool:
 	hero_notice = "Собрано: %s" % Market.HERB_NAMES[kind]
 	return true
 
+func credit_border_loot(loot: Dictionary) -> void:
+	silver += loot.silver
+	for id in loot.artifacts.size():
+		hero.gear.owned[id] += loot.artifacts[id]
+	for index in scrolls.size():
+		scrolls[index] += loot.scrolls[index]
+	for index in hero.pills.size():
+		hero.pills[index] += loot.pills[index]
+	for index in medicines.size():
+		medicines[index] += loot.medicines[index]
+	for index in herbs.size():
+		herbs[index] += loot.herbs[index]
+	var found := PackedStringArray()
+	for i in hero_life.goods.size():
+		hero_life.goods[i] += loot.longevity[i]
+		if loot.longevity[i] > 0:
+			found.append("%s ×%d" % [(Alchemy.LIFE_NAMES + Alchemy.RARE)[i], loot.longevity[i]])
+	for id in loot.artifacts.size():
+		if loot.artifacts[id] > 0:
+			found.append("%s ×%d" % [Equipment.NAMES[id],loot.artifacts[id]])
+	if loot.silver > 0:
+		found.append("+%d серебра" % loot.silver)
+	for index in Mountains.HERBS.size():
+		var amount: int = loot.spirit_herbs[index]
+		spirit_herbs[index] += amount
+		if amount > 0:
+			found.append("%s ×%d" % [Mountains.HERBS[index], amount])
+	for kind in wares.size():
+		if loot.wares[kind] > 0:
+			wares[kind] += loot.wares[kind]
+			found.append("%s ×%d" % [Society.Specialties.NAMES[kind],loot.wares[kind]])
+	for index in Mines.NAMES.size():
+		if loot.ore[index] > 0:
+			ore[index] += loot.ore[index]
+			found.append("%s ×%d" % [Mines.NAMES[index],loot.ore[index]])
+	for index in BeastLoot.NAMES.size():
+		var count: int = loot.beast_materials[index]
+		beast_materials[index] += count
+		if count > 0:
+			found.append("%s ×%d" % [BeastLoot.NAMES[index], count])
+	hero_notice = "Добыча: %s" % loot.name
+	if not found.is_empty():
+		hero_notice += " · " + ", ".join(found)
+
 func region_markers(bounds: Rect2) -> Array[Dictionary]:
 	if town == null or current_cave() >= 0:
 		return []
 	var result: Array[Dictionary] = []
-	if bounds.grow(5).has_point(Town.RUINS):
-		result.append({"point": Town.RUINS, "type": "ruins", "label": "Руины", "ruins": true,
-			"color": Color("e6c77e"), "lootable": false})
+	for place: Vector2 in Town.RUIN_SITES:
+		if bounds.grow(5).has_point(place):
+			result.append({"point":place,"type":"ruins","label":Town.RUIN_SITES[place],"ruins":true,
+				"color": Color("e6c77e"), "lootable": false})
 	var sites := society.manual_sites
 	for i in sites.points.size():
 		if sites.books[i] >= 0 and bounds.grow(5).has_point(sites.points[i]):
@@ -1787,6 +2833,7 @@ func try_duel() -> bool:
 		if challenger == null:
 			hero_notice = "На арене пока нет свободного соперника."
 			return true
+		dismount()
 		duel_opponent = challenger
 		duel_city = city
 		stop_hero_meditation("")
@@ -1875,7 +2922,7 @@ func find_wildlife_target(point: Vector2, radius: float, cultivators_only: bool)
 	if hero.hp > 0.0 and current_cave() < 0 and (not cultivators_only or hero.active_manual >= 0) and point.distance_to(hero_point) < radius:
 		if person == null or hero_point.distance_squared_to(point) < person.point.distance_squared_to(point):
 			return &"hero"
-	if person != null and person.task == &"merchant" and not cultivators_only:
+	if person != null and ((person.task == &"merchant" and not cultivators_only) or person.task == Society.Campaigns.TASK):
 		var guard := society.intercept_beast(person, point, radius)
 		if guard != null:
 			return guard
@@ -1893,12 +2940,21 @@ func wildlife_hit_target(target: Variant, damage: float, source: Vector2) -> voi
 		var beast := wildlife.beast_at(source, 1.0)
 		var name: String = Wildlife.SPECIES_NAMES.get(beast.get("type"), "Дикий зверь")
 		receive_region_hit(damage, source, true, false, name)
+		if hero.hp>0:
+			call_friend(-1,source)
 	elif target is TownResident:
 		if (target.paid_guard or target.task == &"escort") and target.cultivation == null:
 			queue_guard_counterattack(source, target.strength() * 0.3, target)
 		society.damage_person(target, damage, true, false, "", source)
 		if target.alive and target.cultivation != null and not target.meditating and not target.cultivation.breaking_through():
 			queue_guard_counterattack(source, target.strength() * 0.3, target)
+		if target.alive:
+			call_friend(target.social_id,source)
+
+func call_friend(id: int,source: Vector2) -> void:
+	var friend := society.ties.protect(society,id,source)
+	if friend!=null:
+		queue_guard_counterattack(source,friend.strength()*0.3,friend)
 
 func wildlife_hit_city(city: int, damage: float, source: Vector2) -> void:
 	var defender := society.closest_wildlife_person(source, 35.0, func(person: TownResident) -> bool: return person.home_city == city)
@@ -1916,7 +2972,7 @@ func queue_guard_counterattack(source: Vector2, damage: float, guard: TownReside
 			if enemy != null:
 				queue_npc_attack(guard, enemy, damage, HeroAbilities.BASIC_ATTACK_RANGE, resolve_beast_counter.bind(enemy, guard))
 			return
-		guard_counterattacks.append({"type": beast.type, "id": beast.id, "damage": damage})
+		guard_counterattacks.append({"type": beast.type, "id": beast.id, "damage": damage, "defender":guard.social_id if guard!=null else -1})
 		if guard != null:
 			society.show_strike(guard, source, guard.point.distance_to(source) > 2.7)
 
@@ -1925,13 +2981,17 @@ func resolve_beast_counter(amount: float, _from: Vector2, enemy: Wildlife.Beast,
 
 func combat_status() -> Dictionary:
 	return {"point": hero_point, "alive": hero.hp > 0.0 and current_cave() < 0, "cultivates": hero.active_manual >= 0,
+		"veil":maxi(Sense.concealment(hero),Sense.power(hero)+10 if society.abodes.active(-1,1,hero_point) else 0),
 		"combat_strength": Society.combat_strength(hero.attack(), hero, hero.hp)}
 
 func receive_region_hit(damage: float, source: Vector2, from_animals := false, nonlethal := false, attacker := "", killer: TownResident = null) -> void:
 	if hero.hp <= 0.0 or current_cave() >= 0:
 		return
+	dismount()
 	var before := hero.hp
-	var reduced := abilities.guard_hit(maxf(1.0, damage - hero.absorption()))
+	if not nonlethal:
+		damage-=society.abodes.shield(-1,hero_point,source)
+	var reduced := abilities.guard_hit(maxf(1.0, damage - hero.absorption() - wall_protection(null)))
 	var losses := hero.take_qi_damage(reduced, 1.0 if nonlethal else 0.0)
 	if losses.x > 0.0:
 		show_hero_impact(source, losses.x, &"hero_qi_impact")
@@ -1948,6 +3008,8 @@ func receive_region_hit(damage: float, source: Vector2, from_animals := false, n
 	if hero.hp > 0.0 and not nonlethal and abilities.try_escape(hero, hero_point, source, before, teleport_landing):
 		hero_point = abilities.teleport_destination
 		hero_notice = Cultivation.ability_definition(abilities.teleport_ability).name
+	if not nonlethal and killer!=null and killer.social_id>=0:
+		society.ties.attacked(society,-1,killer.social_id,hero.hp>0)
 	if hero.hp > 0.0:
 		return
 	finish_duel()
@@ -1958,11 +3020,23 @@ func receive_region_hit(damage: float, source: Vector2, from_animals := false, n
 			killer.silver += society.hero_oath.claim()
 		else:
 			society.treasuries[society.hero_oath.city] += society.hero_oath.claim()
+	society.expeditions.lives.release(society,hero,-1,"Странник",hero_point)
+	Yin.owner_lost(self,false)
 	var body := society.add_remains(hero_point, "Странник", silver, scrolls, hero.pills, medicines, herbs, from_animals)
+	body.artifacts = hero.gear.owned.duplicate()
+	hero.gear.owned.fill(0)
+	hero.gear.reset_slots()
 	body.rank = hero.rank if hero.active_manual >= 0 else 0
 	body.technique = hero.technique_name()
+	body.longevity = hero_life.goods.duplicate()
+	hero_life.goods.fill(0)
 	body.spirit_herbs = spirit_herbs.duplicate()
 	spirit_herbs.fill(0)
+	body.wares = wares.duplicate()
+	wares.fill(0)
+	body.ore = ore.duplicate()
+	ore.fill(0)
+	mining_site = -1
 	body.beast_materials = beast_materials.duplicate()
 	silver = 0
 	scrolls.fill(0)
@@ -1973,14 +3047,50 @@ func receive_region_hit(damage: float, source: Vector2, from_animals := false, n
 	hero_notice = "Ты погиб. Скоро вернёшься к пристани." if attacker.is_empty() else "Ты погиб. Последний удар: %s." % attacker
 	var cause := "Ты погиб от нападения зверя" if from_animals else "Ты погиб в бою"
 	record_world_event(cause + (". Последний удар: %s." % attacker if not attacker.is_empty() else "."))
-	recover_hero_at = elapsed + 8.0
+	society.families.schemes.hero_defeated(society,killer)
+	if not try_rebirth():
+		recover_hero_at = elapsed + 8.0
 
 func hostile_to_hero(person: TownResident) -> bool:
+	if society.families.schemes.threatens(society,person):
+		return true
+	if society.ties.hostile(person.social_id,-1):
+		return true
+	if person.wanted_by.has(society.factions.hero):
+		return true
 	if society.factions.enemies(society.factions.hero, Factions.of(person)):
 		return true
 	if person.oath.deserted >= 0 or (person.paid_guard and society.hero_oath.enemy_of(person.home_city)):
 		return true
 	return (person == duel_opponent and next_duel_hit >= 0.0) or person.role == "Бандит"
+
+func northern_markers(center: Vector2,radius: float,enemies_only:=true) -> Array[Dictionary]:
+	var result: Array[Dictionary]=[]
+	if crossing==null or (enemies_only and (society.factions.hero==Factions.NONE or not relations.hostile(Town.REGION,Terrain.Winter.ID))):
+		return result
+	var north: Province=provinces[Terrain.Winter.ID]
+	var winter: bool=north.land.contains(center)
+	var ids: Array=range(north.people.size()) if winter else crossing.explorers.keys()
+	for id in ids:
+		var p := north.people[id]
+		if p.life.death_day>=0:
+			continue
+		var point := north.position(p,elapsed/SECONDS_PER_DAY)
+		if point.distance_squared_to(center)>radius*radius:
+			continue
+		if enemies_only and (not crossing.border.hostile(self,p,point) or not Factions.clear_path(society,hero_point,point)):
+			continue
+		result.append({"type":"northerner","id":id,"point":point,"label":p.name})
+	return result
+
+func wild_spirits(point:Vector2,radius:float) -> Array:
+	if current_cave()>=0:
+		return []
+	var lives:=society.expeditions.lives
+	var candidates:=lives.ranges.war.markers(lives,point,radius)
+	var den=migration.habitat(self,context.region_at(point))
+	if den!=null:candidates.append_array(den.markers(point,radius))
+	return candidates.filter(func(m):return society.loot_reachable(hero_point,m.point))
 
 func region_target(point: Vector2, radius: float) -> Dictionary:
 	var best := radius * radius
@@ -1989,6 +3099,11 @@ func region_target(point: Vector2, radius: float) -> Dictionary:
 	if opponent != null:
 		best = point.distance_squared_to(opponent.point)
 		selected = {"type": "person", "person": opponent, "point": opponent.point}
+	for candidate in northern_markers(point,radius)+wild_spirits(point,radius)+Yin.targets(self,point,radius):
+		var distance := point.distance_squared_to(candidate.point)
+		if distance<best:
+			best=distance
+			selected=candidate
 	for candidate in wildlife.markers(Rect2(point - Vector2.ONE * radius, Vector2.ONE * radius * 2.0)):
 		if candidate.type == "den":
 			continue
@@ -1998,9 +3113,19 @@ func region_target(point: Vector2, radius: float) -> Dictionary:
 			selected = candidate
 	return selected
 
-func area_strike(point: Vector2, radius: float, damage: float, actor: TownResident = null) -> int:
+func area_strike(point: Vector2, radius: float, damage: float, actor: TownResident = null, limit := 2147483647) -> int:
 	var hits := 0
 	var primary: Variant = null
+	if actor==null:
+		if duel_opponent != null:
+			if point.distance_to(duel_opponent.point) <= radius:
+				return int(not region_damage({"type":"person","person":duel_opponent},damage).is_empty())
+			return 0
+		for marker in northern_markers(point,radius)+wild_spirits(point,radius)+Yin.targets(self,point,radius):
+			if hits >= limit:
+				return hits
+			if not region_damage(marker,damage).is_empty():
+				hits+=1
 	if actor != null:
 		var fight := resident_fights[actor]
 		primary = fight.target
@@ -2010,27 +3135,38 @@ func area_strike(point: Vector2, radius: float, damage: float, actor: TownReside
 		if fight.duel:
 			return hits
 	for person in residents.duplicate():
-		if person == actor or person == primary or not person.alive or point.distance_to(person.point) > radius:
+		if hits >= limit:
+			return hits
+		if person == actor or is_same(person,primary) or not person.alive or point.distance_to(person.point) > radius:
 			continue
 		if actor == null:
 			if hostile_to_hero(person) and not region_damage({"type": "person", "person": person}, damage).is_empty():
 				hits += 1
-		elif person.role == "Бандит" and actor.role != "Бандит":
+		elif (person.role == "Бандит" and actor.role != "Бандит") or society.factions.enemies(Factions.of(person),Factions.of(actor)):
 			society.damage_person(person, damage, false, false, actor.person_name, point, actor.merits, actor)
 			hits += 1
 	for marker in wildlife.markers(Rect2(point - Vector2.ONE * radius, Vector2.ONE * (radius * 2.0))):
+		if hits >= limit:
+			return hits
 		if marker.type == "den" or point.distance_to(marker.point) > radius:
 			continue
 		if actor == null:
 			if not region_damage(marker, damage).is_empty():
 				hits += 1
-		elif wildlife.visible_beast(marker.id) != primary and wildlife.strike_target(marker.type, marker.id, damage, int(elapsed / SECONDS_PER_DAY)):
+		elif not is_same(wildlife.visible_beast(marker.id),primary) and wildlife.strike_target(marker.type, marker.id, damage, int(elapsed / SECONDS_PER_DAY),actor):
 			hits += 1
 	return hits
 
-func region_strike(from: Vector2, to: Vector2, width: float, damage: float) -> Dictionary:
+func strike_target(from: Vector2,to: Vector2,width: float) -> Dictionary:
 	var target := wildlife.target_in_segment(from, to, width)
 	var first := INF if target.is_empty() else from.distance_squared_to(target.point)
+	for marker in northern_markers(from,from.distance_to(to)+width)+wild_spirits(from,from.distance_to(to)+width+0.5)+Yin.targets(self,from,from.distance_to(to)+width):
+		var collision := Geometry2D.get_closest_point_to_segment(marker.point,from,to)
+		var distance := from.distance_squared_to(collision)
+		var reach:=width+(0.5 if marker.type=="spirit" else 0.0)
+		if marker.point.distance_squared_to(collision)<=reach*reach and distance<first:
+			first=distance
+			target=marker
 	for person in residents:
 		if not person.alive or not hostile_to_hero(person):
 			continue
@@ -2039,13 +3175,38 @@ func region_strike(from: Vector2, to: Vector2, width: float, damage: float) -> D
 		if person.point.distance_squared_to(collision) <= width * width and distance < first:
 			first = distance
 			target = {"type": "person", "person": person, "point": person.point}
+	return target
+
+func region_strike(from: Vector2, to: Vector2, width: float, damage: float) -> Dictionary:
+	var target := strike_target(from,to,width)
 	if target.is_empty():
 		return {}
 	var notice := region_damage(target, damage)
 	return {"point": target.point, "notice": notice} if not notice.is_empty() else {}
 
-func region_damage(target: Dictionary, damage: float) -> String:
+func region_damage(target: Dictionary, damage: float, artifact := false) -> String:
+	if target.type=="rogue":return Yin.hurt(self,target.vessel,damage)
+	if not artifact and hero.companion.species >= 0 and duel_opponent == null:
+		var enemy = artifact_target(target)
+		if enemy != null:
+			damage += hero.beast_assist(elapsed,resident_target_point(enemy)-hero_point)
+	if not artifact and hero.gear.active_count > 0:
+		launch_artifacts(null,artifact_target(target))
 	var day := int(elapsed / SECONDS_PER_DAY)
+	if target.type=="spirit":
+		if target.has("region"):
+			var den=migration.habitat(self,target.region)
+			return den.counter(self,target,damage) if den!=null else ""
+		var lives:=society.expeditions.lives
+		if not resident_target_point(target).is_finite():
+			return ""
+		var b=lives.free[target.id].beast
+		var dealt:=lives.ranges.war.counter(damage,hero_point,society,target.site,target.id,-1)
+		if not lives.free.has(target.id):
+			return record_outdoor_victory(b.title(0),1+b.stage()*10,10.0)
+		return "%s · −%d" % [b.title(0),roundi(dealt)]
+	if target.type=="northerner":
+		return crossing.border.hero_damage(self,provinces[Terrain.Winter.ID],target.id,damage)
 	if target.type == "person":
 		var person: TownResident = target.person
 		if not person.alive or not hostile_to_hero(person):
@@ -2063,7 +3224,7 @@ func region_damage(target: Dictionary, damage: float) -> String:
 		return "%s · −%s" % [person.person_name, damage_text(before - person_resources(person))]
 	var beast := wildlife.visible_beast(target.id) if target.type != "den" else null
 	var before := Vector2(beast.qi, beast.hp) if beast != null else Vector2.ZERO
-	if not wildlife.strike_target(target.type, target.id, damage, day):
+	if not wildlife.strike_target(target.type, target.id, damage, day,&"hero"):
 		return ""
 	if beast == null:
 		return "%s · %.0f урона" % [target.get("label", "Логово"), damage]
@@ -2081,6 +3242,8 @@ func add_beast_remains(beast: Wildlife.Beast) -> void:
 	var body := society.add_remains(beast.point, beast.display_name(), 0, Cultivation.empty_scrolls(),
 		PackedInt32Array([0, 0]), PackedInt32Array([0, 0, 0, 0, 0]), PackedInt32Array([0, 0, 0, 0]))
 	body.rank = beast.rank
+	if beast.rank >= 31:
+		body.artifacts[3] = 1
 	body.technique = Wildlife.BEAST_HEART if beast.rank > 0 else ""
 	body.species = beast.kind
 	body.beast_id = beast.id
@@ -2126,7 +3289,8 @@ func break_through(use_pill := true) -> void:
 	hero_notice = ""
 
 func finish_hero_breakthrough() -> void:
-	var method := "без пилюли" if hero.natural_attempt else "с пилюлей"
+	var natural := hero.natural_attempt
+	var method := "без пилюли" if natural else "с пилюлей"
 	var result := hero.finish_breakthrough(elapsed, rng)
 	if result == Cultivation.Transition.SUCCEEDED:
 		record_combat_visual(Vector2.INF, hero_point, &"breakthrough_success", float(hero.realm()))
@@ -2134,6 +3298,7 @@ func finish_hero_breakthrough() -> void:
 		record_world_event("Большой прорыв %s · %s." % [method, hero.title()])
 	elif result == Cultivation.Transition.FAILED:
 		record_combat_visual(Vector2.INF, hero_point, &"breakthrough_failed", float(hero.realm()))
-		record_world_event("Большой прорыв %s не удался." % method)
-		hero_notice = "Прорыв не удался. " + hero.injury.description() if hero.injured \
-			else "Прорыв не удался. Продолжи медитацию, чтобы подготовиться заново."
+		hero_notice = "Прорыв %s не удался. %s" % [method, Life.failure_description(hero, natural)]
+		record_world_event(hero_notice)
+		if natural and hero_life.last_day(hero) * SECONDS_PER_DAY <= elapsed:
+			end_life(true)

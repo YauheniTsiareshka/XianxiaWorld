@@ -51,7 +51,11 @@ func _initialize() -> void:
 		var tile := Vector2i(Vector2(region.center[0], region.center[1]) * 1000.0)
 		@warning_ignore("integer_division")
 		var ground := terrain.generate_area(tile, Vector2i.ONE)[0] / Terrain.VARIANTS
-		if ground != Terrain.BIOME_GROUND[region.biome]:
+		if region.id == Terrain.Winter.ID:
+			if ground != Terrain.Ground.FROST_ROAD or ground_at(terrain, tile+Vector2i(70,0)) != Terrain.Ground.SNOW:
+				fail("The capital square must sit in snow")
+				return
+		elif ground != Terrain.BIOME_GROUND[region.biome]:
 			fail("Terrain at a region center must use its assigned biome.")
 			return
 	if not check_region_streams(map, terrain):

@@ -29,6 +29,7 @@ func run() -> void:
 	hero_party()
 	check(sim.restore_state(initial), "Reload before third party")
 	outside_victory()
+	check(sim.society.economy.books[Sim.Factions.BRANCHES].fees == 0,"No payment without participation")
 	check(influence() == [0, 0, 0], "No influence from another faction's victory")
 	dialog.queue_free()
 	if not failed:
@@ -59,6 +60,7 @@ func solo_influence() -> void:
 	for member in sim.society.bands.back().members:
 		sim.region_damage({"type": "person", "person": member}, 999999)
 	sim.advance(2)
+	check(sim.society.economy.books[Sim.Factions.BRANCHES].fees == 600,"Both petitioning lords pay once, even when influence is capped")
 	check(influence() == [100, 10, 0], "Solo help respects the cap and both original petitions")
 	dialog.start(officer())
 	var overview := ""

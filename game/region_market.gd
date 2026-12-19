@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Roster = preload("res://crane_settlements.gd")
+
 signal sale_completed(city: int, price: int)
 
 const Cultivation = preload("res://cultivation_state.gd")
@@ -9,9 +11,12 @@ const SAVE_FIELDS := ["funds", "reserved_jobs", "herb_stock", "stock"]
 
 const HERB_NAMES := ["Кроволист", "Лунная мята", "Нефритовый корень", "Звёздный лотос"]
 const Mountains = preload("res://mountain_sites.gd")
-const TRADE_HERBS := HERB_NAMES + Mountains.HERBS
+const Alchemy = preload("res://alchemy.gd")
+const BASE_HERBS := HERB_NAMES + Mountains.HERBS
+const TRADE_HERBS := BASE_HERBS + Alchemy.RARE
+const LIFE_FIRST := 9
 # Maximum prices, in inventory order. Contract rewards are paid separately.
-const HERB_BIDS := [24, 44, 32, 700, 200, 150]
+const HERB_BIDS := [24, 44, 32, 700, 200, 150, 600, 4000]
 const HUNT_PRICES := {
 	BeastLoot.Item.WOLF_HIDE: 40,
 	BeastLoot.Item.WOLF_FANG: 25,
@@ -19,6 +24,10 @@ const HUNT_PRICES := {
 	BeastLoot.Item.BEAR_FANG: 45,
 	BeastLoot.Item.FOX_HIDE: 50,
 	BeastLoot.Item.FOX_FANG: 20,
+	BeastLoot.Item.MOON_FANG: 950,
+	BeastLoot.Item.STONE_PLATE: 1050,
+	BeastLoot.Item.FLAME_TAIL: 1100,
+	BeastLoot.Item.ESSENCE: 600,
 }
 const CORE_PILL_CITY := 1
 const FOUNDATION_PILL_CITY := 1
@@ -76,14 +85,17 @@ const CATALOG := [
 	{"id": &"medicine_2", "kind": &"medicine", "index": 2, "name": MEDICINE_NAMES[2], "price": 225},
 	{"id": &"medicine_3", "kind": &"medicine", "index": 3, "name": MEDICINE_NAMES[3], "price": 300},
 	{"id": INSIGHT_OFFER, "kind": &"medicine", "index": INSIGHT, "name": MEDICINE_NAMES[INSIGHT], "price": 160},
+	{"id": &"longevity_0", "kind": &"longevity", "index": 0, "name": Alchemy.LIFE_NAMES[0], "price": 1500},
+	{"id": &"longevity_1", "kind": &"longevity", "index": 1, "name": Alchemy.LIFE_NAMES[1], "price": 5000},
+	{"id": &"longevity_2", "kind": &"longevity", "index": 2, "name": Alchemy.LIFE_NAMES[2], "price": 20000},
 ]
-const CITY_ITEMS := [
-	[Item.QI_TEMPERING, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + 1, Item.MEDICINE_FIRST + INSIGHT],
-	[Item.QI_TEMPERING, Item.ICE_FOUNDATION, Item.FOUNDATION_PILL, Item.CORE_PILL, Item.MEDICINE_FIRST + 2, Item.MEDICINE_FIRST + 3, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + INSIGHT],
-	[Item.QI_TEMPERING, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + 1, Item.MEDICINE_FIRST + INSIGHT],
+const GOODS_BY_PROFILE := [
+	[Item.QI_TEMPERING, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + 1, Item.MEDICINE_FIRST + INSIGHT, LIFE_FIRST, LIFE_FIRST + 1, LIFE_FIRST + 2],
+	[Item.QI_TEMPERING, Item.ICE_FOUNDATION, Item.FOUNDATION_PILL, Item.CORE_PILL, Item.MEDICINE_FIRST + 2, Item.MEDICINE_FIRST + 3, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + INSIGHT, LIFE_FIRST, LIFE_FIRST + 1, LIFE_FIRST + 2],
+	[Item.QI_TEMPERING, Item.MEDICINE_FIRST, Item.MEDICINE_FIRST + 1, Item.MEDICINE_FIRST + INSIGHT, LIFE_FIRST, LIFE_FIRST + 1, LIFE_FIRST + 2],
 ]
 
-const RECIPES := [
+const RECIPES_BY_PROFILE := [
 	[
 		{"item": Item.MEDICINE_FIRST, "herbs": [2, 0, 1, 0], "limit": 8},
 		{"item": Item.MEDICINE_FIRST + 1, "herbs": [0, 2, 1, 0], "limit": 8},
@@ -97,28 +109,23 @@ const RECIPES := [
 		{"item": Item.MEDICINE_FIRST + 1, "herbs": [1, 1, 1, 0], "limit": 8},
 	],
 ]
+static var CITY_ITEMS := Roster.CITIES.map(func(c): return GOODS_BY_PROFILE[c.market])
+static var RECIPES := Roster.CITIES.map(func(c): return RECIPES_BY_PROFILE[c.market])
 const HERB_LIMIT := 50
 # Concurrent orders share a guaranteed price until the last one is settled.
 const MAX_GATHERERS := 3
-var order_counts := PackedInt32Array([0,0,0,0, 0,0,0,0, 0,0,0,0])
-var herb_orders := PackedInt32Array([0,0,0,0, 0,0,0,0, 0,0,0,0])
+var order_counts := Roster.ints(Roster.CITY_COUNT * HERB_JOBS.size())
+var herb_orders := Roster.ints(Roster.CITY_COUNT * HERB_JOBS.size())
 const UNLIMITED := -1
 
-var funds := PackedInt32Array([1750, 8400, 5600])
+var funds := PackedInt32Array(Roster.city_values("funds"))
 var white_special_jobs := PackedInt32Array([0, 0])
-var reserved_jobs := PackedInt32Array([0, 0, 0])
+var reserved_jobs := Roster.ints(Roster.CITY_COUNT)
 var black_special_jobs := PackedInt32Array([0, 0])
-var herb_stock: Array[PackedInt32Array] = [
-	PackedInt32Array([0, 0, 0, 0]),
-	PackedInt32Array([0, 0, 0, 0]),
-	PackedInt32Array([0, 0, 0, 0]),
-]
-var spirit_stock: Array[PackedInt32Array] = [
-	Mountains.empty_stock(), Mountains.empty_stock(), Mountains.empty_stock(),
-]
+var herb_stock: Array[PackedInt32Array] = []
+var spirit_stock: Array[PackedInt32Array] = []
 var beast_core_stock := 0
-const Alchemy = preload("res://alchemy.gd")
-var artisans: Array[Cultivation] = [null, null, null]
+var artisans: Array[Cultivation] = []
 var staffed := false
 
 func register_artisan(city: int, artisan: Cultivation) -> void:
@@ -126,23 +133,30 @@ func register_artisan(city: int, artisan: Cultivation) -> void:
 	artisans[city] = artisan
 
 func can_brew(city: int, id: int) -> bool:
-	if not staffed:
-		return true
 	var c := artisans[city]
 	return c != null and not c.injured and c.alchemy.knows(id) and c.alchemy.chance(id, c.alchemy_level()) > 0
 
 func batch(city: int, id: int, craft: Alchemy) -> bool:
-	return craft == null or craft.shop_batch(id, artisans[city].alchemy_level(), city)
+	return craft != null and can_brew(city,id) and craft.shop_batch(id, artisans[city].alchemy_level(), city)
 
 func brewer(city: int) -> Alchemy:
 	return artisans[city].alchemy if artisans[city] != null else null
 
-var shortages := PackedFloat64Array([0.0, 0.0, 0.0])
-var stock: Array[PackedInt32Array] = [
-	PackedInt32Array([UNLIMITED, 0, 0, 0, LOCAL_RESERVE + FREIGHT_BATCH, 2, 0, 0, 0]),
-	PackedInt32Array([UNLIMITED, UNLIMITED, 1, 0, 0, 0, 2, 2, 0]),
-	PackedInt32Array([UNLIMITED, 0, 0, 0, 0, 3, 0, 0, 0]),
-]
+var shortages := PackedFloat64Array()
+var stock: Array[PackedInt32Array] = []
+
+func _init() -> void:
+	var initial := [
+		PackedInt32Array([UNLIMITED, 0, 0, 0, LOCAL_RESERVE + FREIGHT_BATCH, 2, 0, 0, 0, 0, 0, 0]),
+		PackedInt32Array([UNLIMITED, UNLIMITED, 1, 0, 0, 0, 2, 2, 0, 0, 0, 0]),
+		PackedInt32Array([UNLIMITED, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]),
+	]
+	artisans.resize(Roster.CITY_COUNT)
+	shortages.resize(Roster.CITY_COUNT)
+	for c in Roster.CITIES:
+		herb_stock.append(Roster.ints(HERB_NAMES.size()))
+		spirit_stock.append(Roster.ints(TRADE_HERBS.size() - HERB_NAMES.size()))
+		stock.append(initial[c.market].duplicate())
 
 static func expand_medicines(data: Variant) -> Variant:
 	if data is Dictionary and data.get("medicines") is PackedInt32Array and data.medicines.size() == INSIGHT:
@@ -163,7 +177,7 @@ func save_state() -> Dictionary:
 	return state
 
 func restore_state(state: Variant) -> bool:
-	if state is Dictionary and state.get("funds") is PackedInt32Array and state.funds.size() == 2:
+	if state is Dictionary and state.get("funds") is PackedInt32Array and state.funds.size() == 2 and Roster.CITY_COUNT == 3:
 		if not state.get("reserved_jobs") is PackedInt32Array or state.reserved_jobs.size() != 2:
 			return false
 		if not state.get("stock") is Array or not state.get("herb_stock") is Array or state.stock.size() != 2 or state.herb_stock.size() != 2:
@@ -173,7 +187,7 @@ func restore_state(state: Variant) -> bool:
 		state.reserved_jobs.append(0)
 		state.stock.append(stock[2])
 		state.herb_stock.append(herb_stock[2])
-	if not Snapshot.valid(self, state, SAVE_FIELDS):
+	if not Snapshot.valid(self, state, SAVE_FIELDS) or state.funds.size() != funds.size() or state.reserved_jobs.size() != reserved_jobs.size():
 		return false
 	var saved_prices: Variant = state.get("herb_orders", PackedInt32Array())
 	var counts: Variant = state.get("order_counts", PackedInt32Array())
@@ -217,7 +231,7 @@ func restore_state(state: Variant) -> bool:
 	for city in stock.size():
 		if state.funds[city] < 0 or state.reserved_jobs[city] < 0:
 			return false
-		if not state.stock[city] is PackedInt32Array or state.stock[city].size() not in [CATALOG.size() - 1, CATALOG.size()]:
+		if not state.stock[city] is PackedInt32Array or state.stock[city].size() not in [8, 9, CATALOG.size()]:
 			return false
 		if not state.herb_stock[city] is PackedInt32Array or state.herb_stock[city].size() != herb_stock[city].size():
 			return false
@@ -232,7 +246,7 @@ func restore_state(state: Variant) -> bool:
 		if not rare is Array or rare.size() != spirit_stock.size():
 			return false
 		for stack in rare:
-			if not stack is PackedInt32Array or stack.size() != Mountains.HERBS.size():
+			if not stack is PackedInt32Array or stack.size() not in [Mountains.HERBS.size(), TRADE_HERBS.size() - HERB_NAMES.size()]:
 				return false
 			for count in stack:
 				if count < 0:
@@ -240,7 +254,10 @@ func restore_state(state: Variant) -> bool:
 	funds = state.funds.duplicate()
 	reserved_jobs = state.reserved_jobs.duplicate()
 	beast_core_stock = saved_cores
-	var restored: Variant = state.get("shortages", PackedFloat64Array([0.0, shortage, 0.0]))
+	var fallback := PackedFloat64Array()
+	fallback.resize(stock.size())
+	fallback[CORE_PILL_CITY] = shortage
+	var restored: Variant = state.get("shortages", fallback)
 	if not restored is PackedFloat64Array or restored.size() != stock.size():
 		return false
 	for days in restored:
@@ -254,8 +271,11 @@ func restore_state(state: Variant) -> bool:
 		spirit_stock[city] = rare[city].duplicate() if rare != null else Mountains.empty_stock()
 		herb_stock[city] = state.herb_stock[city].duplicate()
 		stock[city] = state.stock[city].duplicate()
-		if stock[city].size() == CATALOG.size() - 1:
-			stock[city].append(0)
+		stock[city].resize(CATALOG.size())
+		spirit_stock[city].resize(TRADE_HERBS.size() - HERB_NAMES.size())
+		for i in 3:
+			if stock[city][LIFE_FIRST + i] < 0:
+				return false
 		if stock[city][Item.MEDICINE_FIRST + INSIGHT] < 0:
 			return false
 	if not state.has("black_special_jobs"):
@@ -279,6 +299,8 @@ func can_buy(city: int, id: StringName, wallet: int) -> bool:
 
 # IDs here follow Alchemy.RECIPES. Only buy goods offered by this shop.
 static func pill_item(id: int) -> int:
+	if id >= Alchemy.LONGEVITY and id < Alchemy.RECIPES.size():
+		return LIFE_FIRST + id - Alchemy.LONGEVITY
 	if id < 0 or id >= Alchemy.MEDICINES + 2:
 		return -1
 	return Item.MEDICINE_FIRST + id if id < Alchemy.MEDICINES else Item.FOUNDATION_PILL + id - Alchemy.MEDICINES
@@ -357,7 +379,7 @@ func accepts_freight(city := 1) -> bool:
 func freight_quote(city := 1) -> Dictionary:
 	var bids := PackedInt32Array()
 	var cash := funds[city]
-	for unit in FREIGHT_BATCH:
+	for unit in IMPORT_LIMIT:
 		var bid := freight_bid(unit, city)
 		if cash < bid or unit + stock[city][Item.MEDICINE_FIRST] >= IMPORT_LIMIT:
 			break
@@ -572,7 +594,29 @@ func herb_trade(city: int, kind: int, quantity: int, commit: bool, expected := -
 				artisan.restore(preview.save_state())
 	return {"unit": herb_bid(kind, held), "held": held, "count": count, "total": total}
 
+func brew_longevity(city: int) -> void:
+	var craft := brewer(city)
+	if craft == null:
+		return
+	for i in [2, 1, 0]:
+		var id: int = Alchemy.LONGEVITY + i
+		if stock[city][LIFE_FIRST + i] >= 2 or not can_brew(city, id):
+			continue
+		var bag := herb_stock[city].duplicate()
+		bag.append(beast_core_stock if city == CORE_PILL_CITY else 0)
+		bag.append_array(spirit_stock[city])
+		if not craft.blocked(id, artisans[city].alchemy_level(), bag).is_empty():
+			continue
+		var cost: Array = Alchemy.RECIPES[id]
+		for k in 4:
+			herb_stock[city][k] -= cost[k]
+			spirit_stock[city][k] -= cost[5 + k]
+		beast_core_stock -= cost[4]
+		if batch(city, id, craft):
+			stock[city][LIFE_FIRST + i] += 1
+
 func brew_daily(city: int) -> void:
+	brew_longevity(city)
 	# Refine surplus imports once at the start of each new day.
 	if city > 0:
 		var qi := Item.MEDICINE_FIRST + (3 if city == CORE_PILL_CITY else 1)

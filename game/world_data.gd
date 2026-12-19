@@ -2,6 +2,12 @@ extends RefCounted
 
 const VERSION := 1
 const REGION_COUNT := 20
+const LAKE_REGION := 7
+const LAKE_NAME := "Белозерье"
+const SAND_REGION := 15
+const SAND_NAME := "Область Алых Песков"
+const WINTER_REGION := 1
+const WINTER_NAME := "Область Вечной Зимы"
 const CRANE_REGION := 17
 const CRANE_NAME := "Область Журавля"
 const BIOMES := {
@@ -75,5 +81,11 @@ static func parse(source: String) -> Dictionary:
 			return {}
 		if id == CRANE_REGION:
 			region.name = CRANE_NAME
+		elif id == WINTER_REGION and region.biome == "snow":
+			region.name = WINTER_NAME
+		elif id==LAKE_REGION and region.biome=="forest":
+			region.name=LAKE_NAME
+		elif id == SAND_REGION and region.biome == "desert":
+			region.name = SAND_NAME
 		ids[id] = true
 	return raw

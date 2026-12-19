@@ -90,6 +90,7 @@ var region_targets: Callable
 var region_strike: Callable
 var region_damage: Callable
 var area_damage: Callable
+var lake := preload("res://lake_spells.gd").new()
 
 func _init() -> void:
 	ability_cooldowns.resize(Cultivation.ABILITY_LAYOUT.size())
@@ -97,6 +98,8 @@ func _init() -> void:
 func save_state() -> Dictionary:
 	var state := Snapshot.capture(self, SAVE_FIELDS)
 	state.counter_remaining = counter_remaining
+	if lake.active():
+		state.lake = lake.save_state()
 	state.empowered_cast = empowered_cast
 	var shots := []
 	for projectile in projectiles:
@@ -105,7 +108,7 @@ func save_state() -> Dictionary:
 	return state
 
 func restore_state(state: Variant) -> bool:
-	if state is Dictionary and state.get("ability_cooldowns") is PackedFloat64Array and state.ability_cooldowns.size() in [9, 21, 26]:
+	if state is Dictionary and state.get("ability_cooldowns") is PackedFloat64Array and state.ability_cooldowns.size() in [9, 21, 26, 30, 40]:
 		state = state.duplicate()
 		state.ability_cooldowns = state.ability_cooldowns.duplicate()
 		state.ability_cooldowns.resize(Cultivation.ABILITY_LAYOUT.size())
@@ -138,6 +141,8 @@ func restore_state(state: Variant) -> bool:
 		Snapshot.apply(projectile, shot, SHOT_FIELDS)
 		restored.append(projectile)
 	Snapshot.apply(self, state, SAVE_FIELDS)
+	if not lake.restore(state.get("lake",{})):
+		return false
 	counter_remaining = counter
 	empowered_cast = saved_bonus
 	projectiles = restored
@@ -185,18 +190,22 @@ func end_guard() -> void:
 # Damage here has already passed through passive absorption. Only a hit
 # consumes the curtain. UI previews must never call this method.
 func guard_hit(damage: float) -> float:
+	if lake.active():
+		damage = lake.protect(damage)
 	if guard_remaining <= 0.0 or damage <= 0.0:
 		return damage
 	var remaining := maxf(1.0, damage - guard_bonus)
+	if guard_ability >= 0 and Cultivation.ability_manual(guard_ability) == Cultivation.PERUN:
+		lake.retaliate = true
 	if guard_ability == Cultivation.ICE_GUARD:
 		end_guard()
 		counter_remaining = Cultivation.COUNTER_SECONDS
 	return remaining
 
 func fire_basic_attack(hero: Cultivation, point: Vector2, direction: Vector2, target_available: bool) -> bool:
-	if ability_in_progress() or basic_cooldown > 0.000001 or hero.hp <= 0.0 or not direction.is_finite() or direction.is_zero_approx():
+	if lake.stun > 0 or ability_in_progress() or basic_cooldown > 0.000001 or hero.hp <= 0.0 or not direction.is_finite() or direction.is_zero_approx():
 		return false
-	var damage := maxf(1.0, hero.attack() - TARGET_ABSORPTION)
+	var damage := maxf(1.0, hero.attack() + lake.consume_dive() - TARGET_ABSORPTION)
 	launch_projectile(point, direction.normalized(), BASIC_ATTACK_RANGE, damage, target_available, ProjectileKind.BASIC_ATTACK)
 	basic_cooldown = BASIC_ATTACK_INTERVAL
 	return true
@@ -212,6 +221,8 @@ func ability_in_progress() -> bool:
 	return false
 
 func cast_requirement(hero: Cultivation, id: int, point: Vector2, target_available: bool) -> String:
+	if lake.stun > 0:
+		return "Оглушение"
 	if not hero.knows_ability(id):
 		return "Умение ещё закрыто."
 	if not Cultivation.is_active_ability(id):
@@ -243,7 +254,7 @@ func begin(hero: Cultivation, id: int, point: Vector2, target_available: bool, d
 		casting = id
 		cast_direction = direction.normalized() if requires_aim(id) else Vector2.ZERO
 		cast_remaining = hero.ability_prepare_time(id)
-		if id == ICE_NEEDLE or (Cultivation.ability_manual(id) in Cultivation.BRANCHES + [Cultivation.STAR, Cultivation.CRIMSON] and Cultivation.ability_kind(id) == Cultivation.AbilityType.ATTACK):
+		if id == ICE_NEEDLE or (Cultivation.ability_manual(id) in Cultivation.BRANCHES + [Cultivation.STAR, Cultivation.CRIMSON, Cultivation.FROST, Cultivation.ECLIPSE] + Cultivation.LAKE_BOOKS and Cultivation.ability_kind(id) == Cultivation.AbilityType.ATTACK):
 			var target: Dictionary = region_targets.call(point, hero.ability_range(id)) if region_targets.is_valid() else {}
 			ice_target = target.get("point", TARGET_POINT) + TARGET_OFFSET
 	return reason
@@ -279,6 +290,8 @@ func advance(delta: float, hero: Cultivation, point: Vector2, target_available: 
 		teleport_remaining = maxf(0.0, teleport_remaining - step)
 		for id in ability_cooldowns.size():
 			ability_cooldowns[id] = maxf(0.0, ability_cooldowns[id] - step)
+		if lake.active():
+			lake.advance(step,hero,point)
 		guard_remaining = maxf(0.0, guard_remaining - step)
 		counter_remaining = maxf(0.0, counter_remaining - step)
 		target_reset = maxf(0.0, target_reset - step)
@@ -320,18 +333,25 @@ func release(hero: Cultivation, point: Vector2, id: int, target_available: bool,
 	hero.qi = maxf(0.0, hero.qi - cast_cost(hero, id))
 	var power := hero.ability_power(id)
 	var damage := maxf(1.0, hero.attack() + power - TARGET_ABSORPTION)
-	if Cultivation.ability_kind(id) == Cultivation.AbilityType.AREA:
+	if Cultivation.ability_kind(id) in [Cultivation.AbilityType.AREA, Cultivation.AbilityType.RITUAL]:
 		var radius := hero.ability_range(id)
 		ability_cooldowns[id] = hero.ability_cooldown(id)
 		wave_burst_point = point
 		wave_burst_ability = id
 		wave_burst_remaining = WAVE_BURST_DURATION
 		skill_impact.emit(id, point)
-		var hits: int = area_damage.call(point, radius, damage) if area_damage.is_valid() else 0
-		if target_available and target_hp > 0 and point.distance_to(TARGET_POINT) <= radius:
+		var school := Cultivation.ability_manual(id)
+		if school == Cultivation.OAK or school == Cultivation.VELES:
+			lake.start_field(id,point)
+			return train_use(hero,id,name)
+		var chain := school == Cultivation.PERUN and Cultivation.ability_kind(id) == Cultivation.AbilityType.AREA
+		var hits: int = lake.chain(point, radius, damage) if chain else (area_damage.call(point, radius, damage) if area_damage.is_valid() else 0)
+		if (not chain or hits < 5) and target_available and target_hp > 0 and point.distance_to(TARGET_POINT) <= radius:
 			damage_target(damage)
 			hits += 1
 		return train_use(hero, id, "%s · целей %d" % [name, hits]) if hits > 0 else "В круге нет целей."
+	if Cultivation.ability_kind(id) == Cultivation.AbilityType.ATTACK:
+		damage += lake.consume_dive()
 	if id == QI_WAVE:
 		launch_projectile(point, direction, hero.ability_range(id), damage, target_available, ProjectileKind.WAVE)
 		return name
@@ -354,6 +374,8 @@ func release(hero: Cultivation, point: Vector2, id: int, target_available: bool,
 		else:
 			show_beam(point, target.get("point", TARGET_POINT), id)
 		if not target.is_empty() and region_damage.is_valid():
+			if Cultivation.ability_manual(id) == Cultivation.VELES:
+				lake.mark(hero,target)
 			var notice: String = region_damage.call(target, damage)
 			skill_impact.emit(id, target.point)
 			return train_use(hero, id, "%s · %s" % [name, notice])
@@ -377,6 +399,7 @@ func teleport(hero: Cultivation, id: int, point: Vector2, direction: Vector2, la
 	teleport_remaining = TELEPORT_DURATION
 	teleport_ability = id
 	ability_cooldowns[id] = hero.ability_cooldown(id)
+	lake.movement(id,point,destination)
 	teleported.emit(point, destination, id)
 	return true
 
@@ -481,6 +504,12 @@ func try_escape(hero: Cultivation, point: Vector2, threat: Vector2, previous_hp:
 	var threshold := hero.max_hp() * ESCAPE_HEALTH_THRESHOLD
 	var id := hero.escape_id()
 	if not hero.knows_ability(id) or hero.hp <= 0.0 or previous_hp <= threshold or hero.hp > threshold or cooldown_remaining(id) > 0.000001:
+		return false
+	if Cultivation.ability_manual(id) == Cultivation.OAK:
+		lake.bastion = 3000.0
+		lake.bastion_time = 8.0
+		ability_cooldowns[id] = hero.ability_cooldown(id)
+		guard_applied.emit(id,8.0)
 		return false
 	var away := (point - threat).normalized()
 	if away.is_zero_approx():

@@ -66,7 +66,7 @@ func check_breakthrough() -> void:
 		var veteran := Cultivation.new(20)
 		veteran.manual_levels[2] = 20
 		veteran.select_manual(2)
-		veteran.practice(5.0, 1.0)
+		veteran.practice(50.0, 1.0)
 		veteran.pills[1] = 1
 		veteran.attempt_breakthrough(0.99, roll)
 		var expected := Injury.Severity.HEAVY if roll < 0.15 else (Injury.Severity.LIGHT if roll < 0.35 else Injury.Severity.NONE)

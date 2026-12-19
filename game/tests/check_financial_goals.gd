@@ -24,7 +24,8 @@ func run() -> void:
 	p.cultivation = Cultivation.new(10)
 	p.cultivation.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	sim.market.stock[1][Market.Item.FOUNDATION_PILL] = 1
-	s.advance(0.1, 0.1, null)
+	# Run the full decision cycle even when the roster exceeds MIN_SPREAD.
+	s.advance(0.2, 0.2, null)
 	check(p.task == &"goal_shop" and p.silver == 2000 and not p.path.is_empty(), "Civilian leaves for Black Crane without remote payment")
 	check(not s.can_pay_portal(p, 100), "Preserve the manual price")
 	check(sim.restore_state(sim.save_state()), "Trip survives reload")
@@ -41,7 +42,7 @@ func run() -> void:
 	p.silver = 1000
 	check(not s.start_goal_trip(p), "No pill trip until the new technique is mastered")
 	p.cultivation.practice(100.0, 1.0)
-	s.advance(0.1, 12.0, null)
+	s.advance(0.2, 12.0, null)
 	check(p.task == &"goal_shop" and not s.can_pay_portal(p, 100), "Protect the pill budget")
 	p.point = s.office_holder(1, &"alchemist").point + s.SHOP_COUNTER_OFFSET
 	p.path.clear()
@@ -149,7 +150,8 @@ func check_round_trip() -> void:
 	var p := s.new_traveler(sim.town.portals[0])
 	p.home_city = 0
 	p.task = &"idle"
-	p.silver = 3300
+	var fare := s.portals.fare(0,1)
+	p.silver = 3000 + 3*fare
 	p.cultivation = Cultivation.new(10)
 	p.cultivation.breakthrough = Cultivation.BREAKTHROUGH_TARGET
 	p.cultivation.failed_attempts = 5 # Guaranteed success for the route test.
@@ -158,15 +160,16 @@ func check_round_trip() -> void:
 	for trip in 2:
 		s.seek_cultivation_purchases(null)
 		check(p.task == &"goal_shop", "Depart for the current goal")
-		for i in 4000:
-			s.now += 0.25
-			s.move_person(p, 0.25)
+		var step := 5.0
+		for i in ceili(2*s.portals.distance(0,1)/(Resident.SPEED*step))+600:
+			s.now += step
+			s.move_person(p, step)
 			s.decide(p, int(s.now / s.DAY), 12.0)
 			if p.task == &"idle":
 				break
 		check(p.task == &"idle" and sim.town.city_at(p.point) == 0, "Return to White Crane by portal or road")
 		if trip == 0:
-			check(p.silver == 1100 and p.cultivation.active_manual == 1, "Two fares and one manual")
+			check(p.silver == 1000+fare and p.cultivation.active_manual == 1, "Two fares and one manual")
 			p.cultivation.practice(100.0, 1.0)
 	check(p.silver == 0 and p.cultivation.breaking_through(), "Pill plus outbound fare, walk back for free")
 	s.now += Cultivation.BREAKTHROUGH_GATHER_TIME + 1

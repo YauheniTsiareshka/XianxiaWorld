@@ -80,6 +80,8 @@ func clear(point: Vector2, width: float, reeds := false) -> bool:
 			return false
 	if town.is_street(point, radius + 0.55) or town.blocks(point, radius) or town.ridge_at(point, radius):
 		return false
+	if point.distance_to(Town.ANCIENT_RING) < radius+6.0:
+		return false
 	if point.distance_to(Town.SECT_COURT) < 14.0 or point.distance_to(Town.RUINS) < 8.0 or point.distance_to(Town.CRIMSON_COURT) < 15:
 		return false
 	for site: Vector2 in Mountains.DOORS + Mountains.FALLS:

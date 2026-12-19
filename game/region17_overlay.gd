@@ -1,5 +1,8 @@
 extends RefCounted
 
+const Mines = preload("res://metal_mines.gd")
+const MineArt = preload("res://mine_art.gd")
+const Factions = preload("res://regional_factions.gd")
 const Mountains = preload("res://mountain_sites.gd")
 const Landscape = preload("res://crane_landscape.gd")
 const Town = preload("res://region17_town.gd")
@@ -211,6 +214,18 @@ class FieldMarkers extends Node2D:
 		for marker in markers:
 			var p: Vector2 = marker.point - units_origin
 			match marker.type:
+				"life_tree":
+					draw_longevity_tree(p, marker.ripe)
+					if marker.holder >= 0 or marker.contested:
+						draw_watch_banner(p + Vector2(2.4,0.5),marker.holder,marker.contested)
+				"ginseng":
+					draw_circle(p, 0.9, Color("f7df782d"))
+					for d in [Vector2(-0.55,-0.46), Vector2(0,-0.83), Vector2(0.55,-0.46)]:
+						draw_line(p, p + d, Color("396045"), 0.13)
+						draw_circle(p + d, 0.25, Color("7fc276"))
+						draw_circle(p + d + Vector2.UP * 0.12, 0.14, Color("ff775c"))
+					draw_circle(p + Vector2.UP * 1.3, 0.10, GOLD)
+				"mine": MineArt.draw(self, p, marker.color, marker.left > 0)
 				"herb": draw_herb(p, marker.kind, marker.color)
 				"loot": draw_loot(p)
 				"sect":
@@ -231,6 +246,43 @@ class FieldMarkers extends Node2D:
 					if wildlife_sprites == null or not wildlife_sprites.frames.has(marker.type):
 						draw_animal(p, marker.type, marker.berserk)
 				"den": draw_den(p)
+
+	func draw_watch_banner(p: Vector2, holder: int, contested: bool) -> void:
+		var top := p + Vector2.UP * 3.6
+		draw_line(p,top,Color("503625"),0.22)
+		draw_line(p,top,GOLD,0.09)
+		draw_circle(top,0.16,Color("ffe590"))
+		var cloth := PackedVector2Array([top + Vector2(0,-0.01), top + Vector2(1.86,0.14),
+			top + Vector2(1.46,0.8),top + Vector2(1.86,1.43),top + Vector2(0,1.28),top + Vector2(0,-0.01)])
+		var color := Color("a42341") if holder == Factions.CRIMSON else Color("096864")
+		draw_colored_polygon(cloth, color if holder >= 0 else SHADE)
+		draw_polyline(cloth,GOLD,0.1)
+		var center := top + Vector2(0.8,0.72)
+		if contested:
+			for dx in [-0.38,0.38]:
+				draw_line(center + Vector2(dx,-0.38),center + Vector2(-dx,0.38),Color.WHITE,0.16)
+		elif holder == Factions.CRIMSON:
+			draw_circle(center,0.32,Color("ffe597"))
+		else:
+			for dx in [-0.36,0.0,0.36]:
+				draw_line(center + Vector2.DOWN * 0.37,center + Vector2(dx,-0.36),Color("fff3bf"),0.13)
+
+	func draw_longevity_tree(p: Vector2, ripe: bool) -> void:
+		draw_circle(p, 1.15, Color("29443555"))
+		var fork := p + Vector2(-0.3,-1.7)
+		draw_line(p, fork, Color("704535"), 0.62)
+		draw_line(p + Vector2.RIGHT * 0.1, fork, Color("b88653"), 0.19)
+		for d in [Vector2(-1.45,-2.3), Vector2(1.38,-2.64), Vector2(0.18,-3.85), Vector2(-0.12,-2.9)]:
+			draw_line(fork, p + d, Color("674739"), 0.31)
+			draw_circle(p + d, 1.29, Color("23564e"))
+			draw_circle(p + d + Vector2.UP * 0.32, 1.12, Color("408c75"))
+			draw_circle(p + d + Vector2(-0.32,-0.69), 0.69, Color("82b564"))
+		if ripe:
+			var fruit := p + Vector2(0.65,-1.65)
+			draw_circle(fruit, 0.95, Color("ffe56946"))
+			draw_circle(fruit, 0.42, Color("e68240"))
+			draw_circle(fruit + Vector2.UP * 0.1, 0.32, Color("ffe389"))
+			draw_circle(fruit + Vector2(-0.12,-0.20), 0.12, Color.WHITE)
 
 	func draw_sprite(art: AtlasTexture, point: Vector2, width: float, anchor_y: float) -> void:
 		var dimensions := art.get_size() * (width / art.get_width())
@@ -413,7 +465,10 @@ class SurveyMap extends Control:
 
 	var terrain: Terrain
 	var town: Town
+	var settlements:Array=[]
+	var band_sites:Array=[]
 	var cells: Dictionary = {}
+	var deposits: Mines
 	var hero := Vector2.ZERO
 	var chart := Rect2()
 	var units_origin := Vector2.ZERO
@@ -449,7 +504,10 @@ class SurveyMap extends Control:
 			chart.size.x -= 218
 		queue_redraw()
 
-	func set_view(generator: Terrain, region_town: Town, revealed: Dictionary, point: Vector2) -> void:
+	func set_view(generator: Terrain, region_town: Town, revealed: Dictionary, point: Vector2, mines: Mines = null, villages: Array=[], bands: Array=[]) -> void:
+		band_sites=bands
+		settlements=villages
+		deposits = mines
 		terrain = generator
 		town = region_town
 		cells = revealed
@@ -469,17 +527,27 @@ class SurveyMap extends Control:
 		var nearby := Rect2(hero - Vector2.ONE * 70, Vector2.ONE * 140)
 		for i in Mountains.DOORS.size():
 			var door: Vector2 = Mountains.DOORS[i]
-			var spring: Vector2 = Mountains.FALLS[i]
 			if surveyed(door) and nearby.has_point(door):
 				places[Mountains.NAMES[i]] = door
+		for spring: Vector2 in Mountains.FALLS:
 			if surveyed(spring) and nearby.has_point(spring):
 				places["Водопад"] = spring
-		if surveyed(Town.RUINS) and nearby.has_point(Town.RUINS):
-			places["Руины"] = Town.RUINS
-		if surveyed(Town.SECT_GATE) and nearby.has_point(Town.SECT_GATE):
-			places[Town.SECT_NAME] = Town.SECT_GATE
-		if surveyed(Town.CRIMSON_COURT) and nearby.has_point(Town.CRIMSON_COURT):
-			places[Town.CRIMSON_NAME] = Town.CRIMSON_COURT
+		for i in Mines.POINTS.size():
+			var mine: Vector2 = Mines.POINTS[i]
+			if nearby.has_point(mine) and surveyed(mine):
+				places["Шахта · "+(deposits.title(i) if deposits != null else Mines.TITLES[i])] = mine
+		for place in Town.RUIN_SITES:
+			if surveyed(place) and nearby.has_point(place):
+				places[Town.RUIN_SITES[place]] = place
+		for v in settlements:
+			if surveyed(v.point) and nearby.has_point(v.point):
+				places["%s · жителей %d"%[v.name,v.members.size()+v.locals.size()]]=v.point
+		for village in Town.HAMLETS:
+			if surveyed(village.point) and nearby.has_point(village.point):
+				places[village.name + " · " + village.specialty] = village.point
+		for place in Town.SCHOOL_MARKERS:
+			if surveyed(place) and nearby.has_point(place):
+				places[Town.SCHOOL_MARKERS[place]] = place
 		if surveyed(Town.VILLAGE) and nearby.has_point(Town.VILLAGE):
 			places[Town.VILLAGE_NAME] = Town.VILLAGE
 		for site in Landscape.SITES:
@@ -576,6 +644,9 @@ class SurveyMap extends Control:
 					draw_ridges_in_cell(tile)
 		if town != null:
 			draw_town_routes()
+			for mine: Vector2 in Mines.POINTS:
+				if surveyed(mine) and chart.has_point(map_point(mine)):
+					draw_mountain_symbol(map_point(mine),true)
 			if local_view:
 				draw_local_landmarks(font)
 			else:
@@ -608,6 +679,16 @@ class SurveyMap extends Control:
 		draw_line(legend_right - Vector2(scale_gap, 0), legend_right, GOLD, 2)
 		draw_string(font, legend_right - Vector2(scale_gap, 6), "%d м" % scale_meters, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, INK)
 
+	func draw_ridge_piece(piece: PackedVector2Array, tint: Color) -> void:
+		# Triangulate in local metres before scaling small clipped slopes to the map.
+		var anchor := piece[0]
+		var local := PackedVector2Array()
+		for point in piece:
+			local.append(point - anchor)
+		draw_set_transform(map_point(anchor), 0.0, Vector2.ONE * map_scale)
+		draw_colored_polygon(local, tint)
+		draw_set_transform(Vector2.ZERO)
+
 	func draw_ridges_in_cell(tile: Rect2) -> void:
 		var cell := Rect2(units_origin + (tile.position - chart.get_center()) / map_scale, tile.size / map_scale)
 		var corners := PackedVector2Array([cell.position, Vector2(cell.end.x, cell.position.y),
@@ -617,7 +698,7 @@ class SurveyMap extends Control:
 			if not bounds.intersects(cell):
 				continue
 			for piece in Geometry2D.intersect_polygons(ridge.outline, corners):
-				draw_colored_polygon(map_points(piece), RIDGE_ROCK)
+				draw_ridge_piece(piece, RIDGE_ROCK)
 			# Nested contours follow the actual two slopes and stop at the fog boundary.
 			for level in [0.64, 0.30]:
 				var band := PackedVector2Array()
@@ -627,7 +708,7 @@ class SurveyMap extends Control:
 				for i in range(rows.size() - 2, 0, -1):
 					band.append(rows[i][1].lerp(rows[i][2], level))
 				for piece in Geometry2D.intersect_polygons(band, corners):
-					draw_colored_polygon(map_points(piece), Color("697883") if level > 0.5 else Color("84939a"))
+					draw_ridge_piece(piece, Color("697883") if level > 0.5 else Color("84939a"))
 			for piece in Geometry2D.intersect_polyline_with_polygon(ridge.crest, corners):
 				draw_polyline(map_points(piece), RIDGE_CREST, 1.0, true)
 
@@ -674,6 +755,12 @@ class SurveyMap extends Control:
 
 	func _get_tooltip(at_position: Vector2) -> String:
 		if not local_view and town != null:
+			var nearby_mines := PackedStringArray()
+			for i in Mines.POINTS.size():
+				if surveyed(Mines.POINTS[i]) and at_position.distance_to(map_point(Mines.POINTS[i])) < 9.0:
+					nearby_mines.append("Шахта · "+(deposits.title(i) if deposits != null else Mines.TITLES[i]))
+			if not nearby_mines.is_empty():
+				return "\n".join(nearby_mines)
 			for site in Landscape.SITES:
 				var mark := map_point(site.point)
 				if surveyed(site.point) and chart.grow(-6).has_point(mark) and at_position.distance_to(mark) <= 7:
@@ -690,19 +777,27 @@ class SurveyMap extends Control:
 			if not surveyed(point) or not chart.has_point(mark):
 				continue
 			draw_mountain_symbol(mark, point in Mountains.DOORS)
-		for place: Vector2 in [Town.RUINS, Town.SECT_GATE, Town.CRIMSON_COURT, Town.VILLAGE]:
+		var labels := Town.SCHOOL_MARKERS.duplicate()
+		labels.merge(Town.RUIN_SITES)
+		labels[preload("res://ancient_routes.gd").CRANE_EXIT]="Выход · Забытый храм"
+		labels[Town.ANCIENT_RING]="Вход · Уединённая поляна"
+		labels[Town.VILLAGE] = Town.VILLAGE_NAME
+		for village in Town.HAMLETS:
+			labels[village.point] = village.name + " · " + village.specialty
+		for v in settlements:
+			labels[v.point]=preload("res://regional_domains.gd").title(v)+" · %d"%(v.members.size()+v.locals.size())
+			if v.owner:labels[v.point]+=" · шайка №%d"%v.owner
+		for g in band_sites:
+			if g.get("fort",0):labels[g.camp]="Крепость · %s · стены %d/3"%[g.name,g.wall]
+		for place: Vector2 in labels:
 			var spot := map_point(place)
 			if not surveyed(place) or not chart.has_point(spot):
 				continue
-			var title := "Руины" if place == Town.RUINS else Town.SECT_NAME
-			if place == Town.CRIMSON_COURT:
-				title = Town.CRIMSON_NAME
-			elif place == Town.VILLAGE:
-				title = Town.VILLAGE_NAME
+			var title: String = labels[place]
 			var width := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-			var offset := 19.0 if place == Town.RUINS else -10.0
+			var offset := 19.0 if place in Town.RUIN_SITES else -10.0
 			var at := Vector2(clampf(spot.x - width * 0.5, chart.position.x, chart.end.x - width), clampf(spot.y + offset, chart.position.y + 14, chart.end.y - 2))
-			var color := GOLD if place == Town.RUINS else Color("87ceb3")
+			var color := GOLD if place in Town.RUIN_SITES else Color("87ceb3")
 			draw_circle(spot, 3.5, Color("ff7082") if place == Town.CRIMSON_COURT else color)
 			draw_string_outline(font, at, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, FOG)
 			draw_string(font, at, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK)
@@ -714,6 +809,12 @@ class SurveyMap extends Control:
 			var accent: Color = Town.CITY_COLORS[city]
 			draw_circle(p, 4, accent, true, -1.0, true)
 			var width := font.get_string_size(Town.CITY_NAMES[city], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
-			var label := Vector2(minf(p.x + 14, chart.end.x - width - 8), p.y + 5)
+			var specialty: String = Town.Roster.CITIES[city].get("specialty","")
+			var block := maxf(width,font.get_string_size(specialty,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x)
+			var label := Vector2(maxf(chart.position.x+3,minf(p.x+14,chart.end.x-block-8)),clampf(p.y+5,chart.position.y+15,chart.end.y-22))
+			if not specialty.is_empty():
+				var detail := label + Vector2(0,17)
+				draw_string_outline(font,detail,specialty,HORIZONTAL_ALIGNMENT_LEFT,-1,13,4,FOG)
+				draw_string(font,detail,specialty,HORIZONTAL_ALIGNMENT_LEFT,-1,13,GOLD)
 			draw_string_outline(font, label, Town.CITY_NAMES[city], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 4, FOG)
 			draw_string(font, label, Town.CITY_NAMES[city], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
