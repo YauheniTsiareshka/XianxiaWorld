@@ -19,8 +19,8 @@ func practitioner_without_qi_bonus() -> Cultivation:
 	return student
 
 func check() -> String:
-	var starting_stats := [Vector3i(560, 100, 8), Vector3i(20000, 3000, 234), Vector3i(60000, 8900, 694)]
-	var growth := [Vector3i(700, 100, 8), Vector3i(1400, 150, 20), Vector3i(2100, 200, 50)]
+	var starting_stats := [Vector3i(560, 100, 36), Vector3i(20000, 3000, 1950), Vector3i(60000, 8900, 5800)]
+	var growth := [Vector3i(700, 100, 64), Vector3i(1400, 150, 80), Vector3i(2100, 200, 95)]
 	for rank in range(1, 31):
 		var student := Cultivation.new(rank, 1.0, false)
 		var expected: Vector3i = starting_stats[student.realm()] + growth[student.realm()] * (student.level() - 1)
@@ -30,7 +30,7 @@ func check() -> String:
 			student.learn_manual(1)
 			student.manual_levels[1] = 20
 			student.qi = 26300.0
-			if not student.restore_state(student.save_state()) or student.qi != 26300.0 or student.absorption() != 534:
+			if not student.restore_state(student.save_state()) or student.qi != 26300.0 or student.absorption() != 2790:
 				return "Previously accumulated qi and passive ice absorption must be preserved."
 	var rounded := Cultivation.new()
 	rounded.qi = 6.9
@@ -60,7 +60,7 @@ func check() -> String:
 	if not is_equal_approx(boosted.manual_progress[0], test_practitioner.manual_progress[0] * 1.90):
 		return "Terrain and artifact bonuses must add before multiplying by insight."
 	var hero := practitioner_without_qi_bonus()
-	if hero.max_hp() != 108.0 or hero.attack() != 100.0 or hero.absorption() != 8.0 or hero.max_qi() != 560.0:
+	if hero.max_hp() != 108.0 or hero.attack() != 100.0 or hero.absorption() != 36.0 or hero.max_qi() != 560.0:
 		return "Qi Gathering level 1 must match the starting cultivation statistics."
 	hero.qi = 0.0
 	var days := 30.0 / (24.0 * Cultivation.BASE_CULTIVATION_SPEED * 1.01)

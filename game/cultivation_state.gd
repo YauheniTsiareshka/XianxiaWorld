@@ -14,11 +14,12 @@ const MAX_RANK := 50
 const HIGHEST_MANUAL_STAGE := 3
 const LEVELS_PER_REALM := 10
 const QI_BASE := [560.0, 20000.0, 60000.0, 160000.0, 380000.0]
-const ABSORPTION_BASE := [8, 234, 694, 1800, 4500]
+# Equal base stats, full qi and health: the 20th basic projectile defeats the target.
+const ABSORPTION_BASE := [36, 1950, 5800, 13900, 30800]
 const ATTACK_BASE := [100.0, 3000.0, 8900.0, 22000.0, 50000.0]
 const QI_PER_LEVEL := [700.0, 1400.0, 2100.0, 3500.0, 5600.0]
 const ATTACK_PER_LEVEL := [100.0, 150.0, 200.0, 350.0, 600.0]
-const ABSORPTION_PER_LEVEL := [8, 20, 50, 100, 200]
+const ABSORPTION_PER_LEVEL := [64, 80, 95, 175, 320]
 const ABILITY_TYPES := ["Атака", "Защита", "Движение", "Побег", "По площади"]
 const ABILITY_UNLOCK_LEVELS := [1, 5, 13, 25, 31]
 const MAX_ABILITY_MASTERY := 100

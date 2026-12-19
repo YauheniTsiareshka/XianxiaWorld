@@ -44,7 +44,7 @@ func test_growth() -> void:
 		check(c.attempt_breakthrough(0.1, 0.9) == C.Transition.SUCCEEDED and c.rank == 31 and c.max_qi() == 160000, "Soul breakthrough")
 		c.practice(500, 1)
 		check(c.rank == 40 and c.needs_higher_manual() and not c.can_break_through(false), "Transformation needs another book")
-	check(C.new(50).max_qi() == 430400 and C.new(50).attack() == 55400 and C.new(50).absorption() == 6300, "Fifth stage")
+	check(C.new(50).max_qi() == 430400 and C.new(50).attack() == 55400 and C.new(50).absorption() == 33680, "Fifth stage")
 	c = C.new(40)
 	for kind in 5:
 		var id := C.ability_id(C.STAR, kind)
@@ -62,7 +62,7 @@ func test_alchemy(sim: Sim) -> void:
 	sim.hero_point = sim.society.office_holder(0, &"alchemist").point
 	check(sim.buy_alchemy(0, -1) and sim.study_scroll(C.ALCHEMY), "Buy and study alchemy first")
 	check(sim.buy_alchemy(0, 0) and not sim.buy_alchemy(0, 0), "Purchase one recipe")
-	check(c.attack() == 150 and c.absorption() == 18 and c.knowledge_bonus_percent() == 1 and c.movement_bonus_percent() == 0.5, "Base passives")
+	check(c.attack() == 150 and c.absorption() == 46 and c.knowledge_bonus_percent() == 1 and c.movement_bonus_percent() == 0.5, "Base passives")
 	check(C.ability_id(C.ALCHEMY, 0) < 0 and C.ability_id(C.SOUL_ALCHEMY, 1) < 0, "No combat spells")
 	check(c.alchemy.chance(0, 1) == 63 and c.alchemy.chance(0, 2) == 65, "Manual influences chance")
 	check(not c.alchemy.attempt(0, 1, 63) and c.alchemy.experience == 0, "Failure gives no experience")
@@ -84,7 +84,7 @@ func test_alchemy(sim: Sim) -> void:
 	check(sim.herbs[0] == 2 and sim.herbs[2] == 1 and c.alchemy.skill == 2 and c.alchemy.chance(0, 1) == 64, "Costs and successful experience")
 	c.learn_manual(C.SOUL_ALCHEMY)
 	c.select_manual(C.SOUL_ALCHEMY)
-	check(c.attack() == 210 and c.absorption() == 30 and is_equal_approx(c.knowledge_bonus_percent(), 2.2) and is_equal_approx(c.movement_bonus_percent(), 1.1), "Stacked advanced alchemy")
+	check(c.attack() == 210 and c.absorption() == 58 and is_equal_approx(c.knowledge_bonus_percent(), 2.2) and is_equal_approx(c.movement_bonus_percent(), 1.1), "Stacked advanced alchemy")
 	c.rank = 30
 	c.manual_levels[C.SOUL_ALCHEMY] = 30
 	c.alchemy.skill = 100

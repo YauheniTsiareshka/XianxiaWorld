@@ -37,6 +37,8 @@ func _initialize() -> void:
 	var sim := Sim.new()
 	sim.load_map(JSON.parse_string(JSON.stringify(Generator.generate(41723))))
 	var initial := sim.save_state()
+	check_equal_hits(sim)
+	check(sim.restore_state(initial), "Reset after basic attack checks.")
 	check_parity(sim)
 	sim.clear_combat_visuals()
 	for manual in [0, 1]:
@@ -46,6 +48,28 @@ func _initialize() -> void:
 	if failures == 0:
 		print("PASS: Sustained Qi Cover, single-hit Ice Curtain and shared NPC combat.")
 	quit(1 if failures else 0)
+
+func check_equal_hits(sim: Sim) -> void:
+	# Nonlethal duels stop at one HP. Test both damage paths without regeneration.
+	var rival := sim.society.new_traveler(sim.hero_point + Vector2.RIGHT)
+	sim.society.add_person(rival)
+	for rank in range(1, Cultivation.MAX_RANK + 1):
+		sim.hero = Cultivation.new(rank, 1.0, false)
+		rival.cultivation = Cultivation.new(rank, 1.0, false)
+		var combat := Arts.new()
+		if not combat.fire_basic_attack(sim.hero, sim.hero_point, Vector2.RIGHT, false):
+			check(false, "Cannot fire at rank %d" % rank)
+			return
+		var hit := combat.projectiles[0].damage
+		for i in range(1, 21):
+			sim.receive_region_hit(hit, rival.point, false, true)
+			sim.society.damage_person(rival, hit, false, true, "", sim.hero_point)
+			if sim.hero.qi != rival.cultivation.qi or sim.hero.hp != rival.health():
+				check(false, "Hero and NPC diverged at rank %d, hit %d" % [rank, i])
+				return
+			if (sim.hero.hp == 1.0) != (i == 20):
+				check(false, "Expected defeat on hit 20 at rank %d, hit %d left %.0f HP" % [rank, i, sim.hero.hp])
+				return
 
 func check_cover(point: Vector2) -> void:
 	var hero := student(0)
